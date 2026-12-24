@@ -1,0 +1,662 @@
+// ApexLine FPV — Main Application Orchestrator
+
+import {
+  DEFAULT_QUAD_PARAMS,
+  FEEL_PRESETS,
+  createQuadSimulator,
+} from './physics/index.js';
+import { createInputHub } from './input/inputHub.js';
+import { createWorld } from './world/sceneManager.js';
+import { createFpvAudio } from './world/audioSynth.js';
+import { t, getLocale, setLocale, toggleLocale, applyTranslations } from './i18n/i18n.js';
+import { STORAGE_KEYS, loadAllPrefs, saveItem, removeItem } from './ui/storage.js';
+import { createConnectionModal } from './ui/connectionModal.js';
+import { createCalibrationWizard } from './ui/calibrationWizard.js';
+import { createRatesStudio } from './ui/ratesCanvas.js';
+import { createSettingsPanel } from './ui/settingsPanel.js';
+import { createOsdRenderer } from './ui/osdRenderer.js';
+
+const CAMERA_MODES = ['fpv', 'chase', 'los'];
+const FLIGHT_MODES = ['acro', 'angle', 'horizon'];
+
+function cloneJson(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function mergeDeep(base, patch) {
+  if (!patch || typeof patch !== 'object') return base;
+  const out = Array.isArray(base) ? base.slice() : { ...base };
+  for (const key of Object.keys(patch)) {
+    const val = patch[key];
+    if (val === undefined) continue;
+    if (
+      val !== null &&
+      typeof val === 'object' &&
+      !Array.isArray(val) &&
+      out[key] !== null &&
+      typeof out[key] === 'object' &&
+      !Array.isArray(out[key])
+    ) {
+      out[key] = mergeDeep(out[key], val);
+    } else {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function bootstrap() {
+  const prefs = loadAllPrefs();
+  setLocale(prefs.locale || 'zh-TW');
+
+  const appRoot = document.getElementById('app-root');
+  const viewportStage = document.getElementById('viewport-stage');
+  const webglFallback = document.getElementById('webgl-fallback');
+  const hangarOverlay = document.getElementById('hangar-overlay');
+  const hudActionBar = document.getElementById('hud-action-bar');
+  const pauseOverlay = document.getElementById('pause-overlay');
+  const failsafeOverlay = document.getElementById('failsafe-overlay');
+  const toastContainer = document.getElementById('toast-container');
+
+  // Toast feedback
+  function showToast(message, tone = 'ok') {
+    if (!toastContainer) return;
+    const el = document.createElement('div');
+    el.className = `toast toast--${tone}`;
+    el.textContent = message;
+    toastContainer.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 180ms ease';
+      setTimeout(() => el.remove(), 220);
+    }, 2600);
+  }
+
+  // Runtime state
+  let view = 'hangar'; // 'hangar' | 'flight'
+  let sessionMode = 'free'; // 'free' | 'trial'
+  let paused = false;
+  let failsafeActive = false;
+  let crashDamage = Boolean(prefs.crashDamage);
+  let bestLapTimeSec = typeof prefs.bestLapTimeSec === 'number' && prefs.bestLapTimeSec > 0
+    ? prefs.bestLapTimeSec
+    : null;
+  let activePresetKey = 'freestyle';
+  let wasCrashed = false;
+  let lastFrameMs = performance.now();
+  let lastDiag = null;
+  let rafId = null;
+
+  // Saved quad params merged over defaults
+  const initialQuadParams = prefs.quadParams
+    ? mergeDeep(cloneJson(DEFAULT_QUAD_PARAMS), prefs.quadParams)
+    : cloneJson(DEFAULT_QUAD_PARAMS);
+
+  const initialCameraConfig = {
+    fovDeg: prefs.cameraConfig?.fovDeg ?? 112,
+    tiltDeg: prefs.cameraConfig?.tiltDeg ?? 28,
+    dynamicFov: prefs.cameraConfig?.dynamicFov !== false,
+  };
+
+  // Initialize core subsystems
+  const world = createWorld({ container: viewportStage, quality: prefs.quality || 'high' });
+  world.setCameraConfig(initialCameraConfig);
+
+  if (!world.webglSupported) {
+    webglFallback.hidden = false;
+    showToast(t('toastWebGLUnavailable'), 'warn');
+  }
+
+  const audio = createFpvAudio();
+  audio.setEnabled(prefs.audio?.enabled !== false);
+  audio.setVolume(typeof prefs.audio?.volume === 'number' ? prefs.audio.volume : 0.45);
+
+  const hub = createInputHub({
+    profile: prefs.profile || undefined,
+  });
+
+  const sim = createQuadSimulator(initialQuadParams);
+  const spawn = world.getSpawnPose();
+  sim.reset(spawn);
+
+  let collisionResolver = world.getCollisionResolver({ crashDamage });
+  let prevPos = sim.getState().position.slice();
+
+  // Detect preset key for hangar summary
+  function detectPresetName(p) {
+    for (const [key, preset] of Object.entries(FEEL_PRESETS)) {
+      if (
+        Math.abs((p.dampingFeel ?? 0) - preset.dampingFeel) < 0.001 &&
+        p.rates?.roll?.maxRate === preset.rates?.roll?.maxRate
+      ) {
+        return key;
+      }
+    }
+    return 'custom';
+  }
+  activePresetKey = detectPresetName(initialQuadParams);
+
+  function formatPresetLabel(key) {
+    if (key === 'freestyle') return t('presetFreestyle');
+    if (key === 'cinematic') return t('presetCinematic');
+    if (key === 'racing') return t('presetRacing');
+    if (key === 'beginner') return t('presetBeginner');
+    return 'Custom';
+  }
+
+  function updateCapabilityBadges() {
+    const caps = hub.getCapabilities();
+    const setCap = (id, ok) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.className = `chip ${ok ? 'chip-ok' : 'chip-off'}`;
+    };
+    setCap('cap-badge-gamepad', caps.gamepad);
+    setCap('cap-badge-webhid', caps.webhid);
+    setCap('cap-badge-webserial', caps.webserial);
+  }
+
+  function updateLangToggleUi() {
+    const loc = getLocale();
+    document.getElementById('lang-label-zh').classList.toggle('lang-active', loc === 'zh-TW');
+    document.getElementById('lang-label-en').classList.toggle('lang-active', loc === 'en');
+  }
+
+  function updateBestLapUi() {
+    const el = document.getElementById('hangar-best-lap');
+    if (!el) return;
+    el.textContent = bestLapTimeSec && bestLapTimeSec > 0
+      ? `${bestLapTimeSec.toFixed(2)} s`
+      : t('noRecord');
+  }
+
+  function updateHangarMeta(diagnostics) {
+    const dot = document.getElementById('controller-pill-dot');
+    const pillText = document.getElementById('controller-pill-text');
+    const specCtrl = document.getElementById('hangar-spec-controller');
+    const specPreset = document.getElementById('hangar-spec-preset');
+
+    const src = diagnostics?.source || 'keyboard';
+    const isHw = src !== 'keyboard' && diagnostics?.connected;
+    const label = isHw
+      ? (diagnostics.deviceName || src.toUpperCase())
+      : t('ctrlDisconnected');
+
+    if (dot) {
+      dot.className = 'status-dot ' + (diagnostics?.failsafe ? 'status-dot--err' : isHw ? 'status-dot--ok' : 'status-dot--amber');
+    }
+    if (pillText) pillText.textContent = label;
+    if (specCtrl) specCtrl.textContent = label;
+    if (specPreset) specPreset.textContent = formatPresetLabel(activePresetKey);
+  }
+
+  // UI Modules
+  const osd = createOsdRenderer({
+    osdRoot: document.getElementById('osd-root'),
+    virtualGimbalsRoot: document.getElementById('virtual-gimbals-root'),
+    hub,
+    initialOsd: prefs.osd,
+  });
+
+  const connectionModal = createConnectionModal({
+    root: document.getElementById('modal-connect-root'),
+    hub,
+    onNotify: showToast,
+    onOpenCalibration: () => calibrationWizard.open(),
+    onClose: () => {},
+  });
+
+  const calibrationWizard = createCalibrationWizard({
+    root: document.getElementById('modal-calibrate-root'),
+    hub,
+    onNotify: showToast,
+    onProfileSaved: (profile) => {
+      saveItem(STORAGE_KEYS.profile, profile);
+    },
+    onClose: () => {},
+  });
+
+  const ratesStudio = createRatesStudio({
+    root: document.getElementById('modal-rates-root'),
+    initialParams: initialQuadParams,
+    initialCameraConfig,
+    initialFlightMode: 'acro',
+    onParamsChange: (nextParams) => {
+      sim.setParams(nextParams);
+      saveItem(STORAGE_KEYS.quadParams, nextParams);
+      activePresetKey = ratesStudio.getActivePresetKey();
+      updateHangarMeta(lastDiag);
+    },
+    onPresetChange: (presetKey, nextParams) => {
+      activePresetKey = presetKey;
+      sim.applyPreset(presetKey);
+      sim.setParams(nextParams);
+      saveItem(STORAGE_KEYS.quadParams, nextParams);
+      updateHangarMeta(lastDiag);
+    },
+    onCameraConfigChange: (nextCamCfg) => {
+      world.setCameraConfig(nextCamCfg);
+      saveItem(STORAGE_KEYS.cameraConfig, nextCamCfg);
+    },
+    onFlightModeChange: (mode) => {
+      hub.setFlightMode(mode);
+      document.getElementById('hud-mode-label').textContent = mode.toUpperCase();
+    },
+    onNotify: showToast,
+    onClose: () => {},
+  });
+
+  const settingsPanel = createSettingsPanel({
+    root: document.getElementById('drawer-settings-root'),
+    initialSettings: {
+      quality: prefs.quality || 'high',
+      crashDamage,
+      audio: prefs.audio,
+      osd: prefs.osd,
+    },
+    onQualityChange: (q) => {
+      world.setQuality(q);
+      saveItem(STORAGE_KEYS.quality, q);
+    },
+    onCrashDamageChange: (enabled) => {
+      crashDamage = Boolean(enabled);
+      collisionResolver = world.getCollisionResolver({ crashDamage });
+      saveItem(STORAGE_KEYS.crashDamage, crashDamage);
+    },
+    onAudioChange: (audioCfg) => {
+      audio.setEnabled(audioCfg.enabled);
+      audio.setVolume(audioCfg.volume);
+      saveItem(STORAGE_KEYS.audio, audioCfg);
+    },
+    onOsdChange: (osdCfg) => {
+      osd.setConfig(osdCfg);
+      saveItem(STORAGE_KEYS.osd, osdCfg);
+    },
+    onResetBestLap: () => {
+      bestLapTimeSec = null;
+      removeItem(STORAGE_KEYS.bestLapTimeSec);
+      updateBestLapUi();
+    },
+    onNotify: showToast,
+    onClose: () => {},
+  });
+
+  // View & Pause Helpers
+  function anyModalOpen() {
+    return (
+      connectionModal.isOpen() ||
+      calibrationWizard.isOpen() ||
+      ratesStudio.isOpen() ||
+      settingsPanel.isOpen()
+    );
+  }
+
+  function closeTopModal() {
+    if (settingsPanel.isOpen()) { settingsPanel.close(); return true; }
+    if (ratesStudio.isOpen()) { ratesStudio.close(); return true; }
+    if (calibrationWizard.isOpen()) { calibrationWizard.close(); return true; }
+    if (connectionModal.isOpen()) { connectionModal.close(); return true; }
+    return false;
+  }
+
+  function resetQuad({ announce = false } = {}) {
+    const pose = world.getSpawnPose();
+    sim.reset(pose);
+    hub.disarm();
+    osd.resetVirtualSticks();
+    prevPos = sim.getState().position.slice();
+    wasCrashed = false;
+    if (sessionMode === 'trial') {
+      world.startTimeTrial({ totalLaps: 3 });
+    }
+    if (announce) showToast(t('toastResetDone'), 'ok');
+  }
+
+  function cycleCamera() {
+    const cur = world.getCameraMode();
+    const next = CAMERA_MODES[(CAMERA_MODES.indexOf(cur) + 1) % CAMERA_MODES.length];
+    world.setCameraMode(next);
+    showToast(`${t('toastCameraSwitched')}: ${next.toUpperCase()}`, 'ok');
+  }
+
+  function cycleFlightMode() {
+    const frame = hub.poll(performance.now()).controlFrame;
+    const cur = frame.flightMode || 'acro';
+    const next = FLIGHT_MODES[(FLIGHT_MODES.indexOf(cur) + 1) % FLIGHT_MODES.length];
+    hub.setFlightMode(next);
+    ratesStudio.setFlightMode(next);
+    document.getElementById('hud-mode-label').textContent = next.toUpperCase();
+    showToast(`${t('toastModeSwitched')}: ${next.toUpperCase()}`, 'ok');
+  }
+
+  function enterFlight() {
+    audio.unlock();
+    view = 'flight';
+    paused = false;
+    failsafeActive = false;
+    appRoot.setAttribute('data-view', 'flight');
+    hangarOverlay.hidden = true;
+    pauseOverlay.hidden = true;
+    failsafeOverlay.hidden = true;
+    hudActionBar.hidden = false;
+    osd.setVisible(true);
+
+    if (sessionMode === 'trial') {
+      world.startTimeTrial({ totalLaps: 3 });
+    } else {
+      world.stopTimeTrial();
+    }
+    resetQuad({ announce: false });
+  }
+
+  function returnToHangar() {
+    view = 'hangar';
+    paused = false;
+    failsafeActive = false;
+    hub.disarm();
+    appRoot.setAttribute('data-view', 'hangar');
+    hangarOverlay.hidden = false;
+    pauseOverlay.hidden = true;
+    failsafeOverlay.hidden = true;
+    hudActionBar.hidden = true;
+    osd.setVisible(false);
+    world.stopTimeTrial();
+    resetQuad({ announce: false });
+  }
+
+  function setPaused(next) {
+    if (view !== 'flight' || failsafeActive) return;
+    paused = Boolean(next);
+    pauseOverlay.hidden = !paused;
+  }
+
+  function showFailsafe() {
+    hub.disarm();
+    failsafeActive = true;
+    if (view === 'flight') {
+      paused = true;
+      pauseOverlay.hidden = true;
+    }
+    failsafeOverlay.hidden = false;
+  }
+
+  // Unlock audio on first user gesture
+  const unlockOnce = () => {
+    audio.unlock();
+    window.removeEventListener('pointerdown', unlockOnce);
+    window.removeEventListener('keydown', unlockOnce);
+  };
+  window.addEventListener('pointerdown', unlockOnce, { passive: true });
+  window.addEventListener('keydown', unlockOnce, { passive: true });
+
+  // Hub events
+  hub.on('devicechange', (info) => {
+    updateCapabilityBadges();
+    if (info) {
+      updateHangarMeta({ source: info.source, deviceName: info.deviceName, connected: info.connected });
+    }
+  });
+
+  hub.on('disconnect', () => {
+    showToast(t('toastDisconnected'), 'err');
+    if (view === 'flight') {
+      showFailsafe();
+    }
+  });
+
+  // Top bar & Hangar bindings
+  document.getElementById('btn-lang-toggle').addEventListener('click', () => {
+    const next = toggleLocale();
+    saveItem(STORAGE_KEYS.locale, next);
+    updateLangToggleUi();
+    connectionModal.refreshLocale();
+    calibrationWizard.refreshLocale();
+    ratesStudio.refreshLocale();
+    settingsPanel.refreshLocale();
+    osd.refreshLocale();
+    updateHangarMeta(lastDiag);
+    updateBestLapUi();
+  });
+
+  document.getElementById('btn-controller-pill').addEventListener('click', () => connectionModal.open());
+  document.getElementById('btn-open-connect').addEventListener('click', () => connectionModal.open());
+  document.getElementById('btn-open-calibrate').addEventListener('click', () => calibrationWizard.open());
+  document.getElementById('btn-open-rates').addEventListener('click', () => ratesStudio.open());
+  document.getElementById('btn-open-settings').addEventListener('click', () => settingsPanel.open());
+  document.getElementById('btn-start-flight').addEventListener('click', enterFlight);
+
+  document.getElementById('btn-mode-free').addEventListener('click', () => {
+    sessionMode = 'free';
+    document.getElementById('btn-mode-free').classList.add('is-active');
+    document.getElementById('btn-mode-trial').classList.remove('is-active');
+  });
+
+  document.getElementById('btn-mode-trial').addEventListener('click', () => {
+    sessionMode = 'trial';
+    document.getElementById('btn-mode-trial').classList.add('is-active');
+    document.getElementById('btn-mode-free').classList.remove('is-active');
+  });
+
+  // HUD action bar bindings (prevent focus capture so Space always arms/disarms on first press)
+  hudActionBar.addEventListener('mousedown', (e) => {
+    if (e.target.closest?.('button')) e.preventDefault();
+  });
+  hudActionBar.addEventListener('pointerdown', (e) => {
+    if (e.target.closest?.('button')) e.preventDefault();
+  });
+  document.getElementById('btn-hud-pause').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    setPaused(true);
+  });
+  document.getElementById('btn-hud-reset').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    resetQuad({ announce: true });
+  });
+  document.getElementById('btn-hud-cam').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    cycleCamera();
+  });
+  document.getElementById('btn-hud-mode').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    cycleFlightMode();
+  });
+  document.getElementById('btn-hud-arm').addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    audio.unlock();
+    hub.toggleArm();
+  });
+
+  // Pause overlay bindings
+  document.getElementById('btn-pause-resume').addEventListener('click', () => setPaused(false));
+  document.getElementById('btn-pause-restart').addEventListener('click', () => {
+    resetQuad({ announce: true });
+    setPaused(false);
+  });
+  document.getElementById('btn-pause-rates').addEventListener('click', () => ratesStudio.open());
+  document.getElementById('btn-pause-connect').addEventListener('click', () => connectionModal.open());
+  document.getElementById('btn-pause-settings').addEventListener('click', () => settingsPanel.open());
+  document.getElementById('btn-pause-hangar').addEventListener('click', returnToHangar);
+
+  // Failsafe overlay bindings
+  document.getElementById('btn-failsafe-connect').addEventListener('click', () => connectionModal.open());
+  document.getElementById('btn-failsafe-keyboard').addEventListener('click', () => {
+    hub.setActiveSource('keyboard');
+    osd.resetVirtualSticks();
+    failsafeActive = false;
+    failsafeOverlay.hidden = true;
+    paused = false;
+    pauseOverlay.hidden = true;
+    showToast(t('btnUseKeyboardMode'), 'ok');
+  });
+  document.getElementById('btn-failsafe-resume').addEventListener('click', () => {
+    const snap = hub.poll(performance.now());
+    if ((snap.controlFrame.throttle ?? 0) > 0.05) {
+      showToast(t('failsafeWaitThrottle'), 'warn');
+      return;
+    }
+    failsafeActive = false;
+    failsafeOverlay.hidden = true;
+    paused = false;
+    pauseOverlay.hidden = true;
+  });
+
+  // Global keyboard shortcuts (Esc pause/close modal)
+  window.addEventListener('keydown', (e) => {
+    const tag = e.target?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      if (closeTopModal()) return;
+      if (failsafeActive) return;
+      if (view === 'flight') {
+        setPaused(!paused);
+      }
+    }
+  });
+
+  // Responsive resizing
+  const handleResize = () => world.resize();
+  window.addEventListener('resize', handleResize);
+  let resizeObserver = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(viewportStage);
+  }
+
+  // Initial static UI sync
+  applyTranslations(document);
+  updateCapabilityBadges();
+  updateLangToggleUi();
+  updateBestLapUi();
+  updateHangarMeta(null);
+
+  // Main render & fixed-timestep physics orchestration loop
+  function frame(nowMs) {
+    const dtSec = Math.min(Math.max((nowMs - lastFrameMs) / 1000, 0), 0.05);
+    lastFrameMs = nowMs;
+
+    const polled = hub.poll(nowMs);
+    const { controlFrame, rawAxes, diagnostics } = polled;
+    lastDiag = diagnostics;
+
+    // Live UI feeds
+    updateHangarMeta(diagnostics);
+    connectionModal.update(diagnostics);
+    calibrationWizard.update({ rawAxes, controlFrame, diagnostics });
+    ratesStudio.updateSticks(controlFrame);
+
+    // Failsafe live throttle check
+    if (failsafeActive) {
+      const thrPct = Math.round((controlFrame.throttle ?? 0) * 100);
+      const thrOk = (controlFrame.throttle ?? 0) <= 0.05;
+      const valEl = document.getElementById('failsafe-throttle-val');
+      const barEl = document.getElementById('failsafe-throttle-bar');
+      const hintEl = document.getElementById('failsafe-hint');
+      const resumeBtn = document.getElementById('btn-failsafe-resume');
+      if (valEl) valEl.textContent = `${thrPct}%`;
+      if (barEl) {
+        barEl.style.width = `${Math.min(100, thrPct)}%`;
+        barEl.className = `meter-fill ${thrOk ? 'meter-fill--ok' : 'meter-fill--err'}`;
+      }
+      if (hintEl) hintEl.textContent = thrOk ? t('failsafeReadyHint') : t('failsafeWaitThrottle');
+      if (resumeBtn) resumeBtn.disabled = !thrOk;
+    }
+
+    // Handle edge triggers (R reset / C camera) during flight when no modal is capturing input
+    if (view === 'flight' && !anyModalOpen() && !failsafeActive) {
+      if (controlFrame.resetTriggered) {
+        resetQuad({ announce: true });
+      }
+      if (controlFrame.cameraCycleTriggered) {
+        cycleCamera();
+      }
+    }
+
+    // Update quick HUD buttons
+    const modeLbl = document.getElementById('hud-mode-label');
+    const armBtn = document.getElementById('btn-hud-arm');
+    const armLbl = document.getElementById('hud-arm-label');
+    if (modeLbl) modeLbl.textContent = (controlFrame.flightMode || 'acro').toUpperCase();
+    if (armBtn && armLbl) {
+      const armedNow = Boolean(controlFrame.armed);
+      armBtn.classList.toggle('is-armed', armedNow);
+      armLbl.textContent = armedNow ? t('hudDisarm') : t('hudArm');
+    }
+
+    // Physics step & world update
+    let state = sim.getState();
+    const shouldStep = view === 'flight' && !paused && !failsafeActive && !anyModalOpen();
+
+    if (shouldStep) {
+      state = sim.step(dtSec, controlFrame, collisionResolver);
+
+      // Crash foley trigger
+      if (state.crashed && !wasCrashed) {
+        const intensity = Math.min(1, Math.max(0.25, (state.crashSpeedMs || 10) / 28));
+        audio.playCrashThud(intensity);
+      }
+      wasCrashed = Boolean(state.crashed);
+
+      // Gate timing & lap completion
+      const gateRes = world.checkGateProgress(prevPos, state.position, state.simTimeSec);
+      if (gateRes.lapJustCompleted) {
+        const lapTime = gateRes.lastLapTimeSec;
+        const isRecord = lapTime > 0 && (bestLapTimeSec === null || lapTime < bestLapTimeSec);
+        if (isRecord) {
+          bestLapTimeSec = lapTime;
+          saveItem(STORAGE_KEYS.bestLapTimeSec, bestLapTimeSec);
+          updateBestLapUi();
+        }
+        audio.playGateChime(isRecord);
+        osd.triggerGateFlash(
+          isRecord ? `${t('osdNewRecord')} ${lapTime.toFixed(2)}s` : `${t('osdLapDone')} ${lapTime.toFixed(2)}s`,
+          isRecord,
+          nowMs
+        );
+      } else if (gateRes.gateJustPassed) {
+        audio.playGateChime(false);
+        osd.triggerGateFlash(`${t('osdGatePassed')} ${gateRes.currentGateIndex + 1}/${gateRes.totalGates}`, false, nowMs);
+      }
+
+      prevPos = state.position.slice();
+      audio.update(state);
+    } else {
+      // Quiet motors smoothly while paused / in hangar / modals
+      audio.update({ ...state, armed: false });
+    }
+
+    // Always render 3D arena (alive behind hangar overlay & responsive during camera tweaks)
+    world.updateVisuals(state, dtSec);
+
+    if (view === 'flight') {
+      osd.update({
+        simState: state,
+        controlFrame,
+        diagnostics,
+        raceState: world.getRaceState(),
+        cameraMode: world.getCameraMode(),
+        bestLapTimeSec,
+        nowMs,
+      });
+    }
+
+    rafId = requestAnimationFrame(frame);
+  }
+
+  rafId = requestAnimationFrame(frame);
+
+  window.addEventListener('beforeunload', () => {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    resizeObserver?.disconnect();
+    ratesStudio.dispose();
+    hub.dispose();
+    audio.dispose();
+    world.dispose();
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap);
+} else {
+  bootstrap();
+}

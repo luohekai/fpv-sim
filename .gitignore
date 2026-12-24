@@ -1,0 +1,4 @@
+node_modules/
+dist/*
+!dist/fpv-simulator-standalone.html
+.DS_Store

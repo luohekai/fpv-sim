@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ApexLine FPV — 精準穿越機飛行模擬器</title>
+  <meta name="description" content="Web-based precision 5-inch 6S FPV quadcopter flight simulator with 1000 Hz physics, Actual and Betaflight rates, RadioMaster Pocket / EdgeTX USB HID, WebHID, Web Serial CRSF/SBUS, and bilingual zh-TW/EN interface.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='5' fill='%2311151b'/%3E%3Ccircle cx='6' cy='6' r='3' stroke='%23f5a623' stroke-width='1.8'/%3E%3Ccircle cx='18' cy='6' r='3' stroke='%23f5a623' stroke-width='1.8'/%3E%3Ccircle cx='6' cy='18' r='3' stroke='%23cbd5e1' stroke-width='1.8'/%3E%3Ccircle cx='18' cy='18' r='3' stroke='%23cbd5e1' stroke-width='1.8'/%3E%3Cpath d='M8 8l8 8M16 8l-8 8' stroke='%23e2e8f0' stroke-width='1.8' stroke-linecap='round'/%3E%3Crect x='10' y='9' width='4' height='6' rx='1' fill='%23f5a623'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles/tokens.css">
+  <link rel="stylesheet" href="./styles/layout.css">
+  <link rel="stylesheet" href="./styles/components.css">
+  <link rel="stylesheet" href="./styles/osd.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <div id="app-root" class="app-root" data-view="hangar">
+    <!-- Full-bleed live 3D arena -->
+    <div id="viewport-stage" class="viewport-stage" aria-label="3D FPV Arena"></div>
+
+    <!-- WebGL unavailable fallback -->
+    <div id="webgl-fallback" class="webgl-fallback" hidden>
+      <div class="webgl-fallback-inner">
+        <h2 data-i18n="webglTitle">無法啟用 3D WebGL 畫面</h2>
+        <p data-i18n="webglDesc">目前瀏覽器環境未提供硬體或軟體 WebGL 渲染。您仍可正常開啟所有設定視窗、測試遙控器連線、執行校正精靈並檢視手感曲線。</p>
+        <p class="webgl-fallback-meta" data-i18n="webglHint">建議於支援 WebGL 的桌面版 Chrome / Edge 開啟以獲得流暢的 3D 飛行體驗。</p>
+      </div>
+    </div>
+
+    <!-- Soft scrim when hangar is open -->
+    <div class="hangar-scrim" aria-hidden="true"></div>
+
+    <!-- Pre-flight Hangar Overlay -->
+    <div id="hangar-overlay" class="hangar-overlay">
+      <header class="hangar-topbar">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <circle cx="5.5" cy="5.5" r="3" stroke="#f5a623" stroke-width="1.8"/>
+              <circle cx="18.5" cy="5.5" r="3" stroke="#f5a623" stroke-width="1.8"/>
+              <circle cx="5.5" cy="18.5" r="3" stroke="#cbd5e1" stroke-width="1.8"/>
+              <circle cx="18.5" cy="18.5" r="3" stroke="#cbd5e1" stroke-width="1.8"/>
+              <path d="M7.6 7.6L16.4 16.4M16.4 7.6L7.6 16.4" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round"/>
+              <rect x="10" y="9" width="4" height="6" rx="1" fill="#f5a623"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name" data-i18n="brandName">APEXLINE FPV</div>
+            <div class="brand-sub" data-i18n="brandSub">5" 6S · 1000 Hz</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div id="capability-strip" class="capability-strip" aria-label="Browser capabilities">
+            <span id="cap-badge-gamepad" class="chip chip-off" data-i18n="capGamepad">Gamepad</span>
+            <span id="cap-badge-webhid" class="chip chip-off" data-i18n="capWebHid">WebHID</span>
+            <span id="cap-badge-webserial" class="chip chip-off" data-i18n="capWebSerial">WebSerial</span>
+          </div>
+
+          <button id="btn-controller-pill" type="button" class="controller-pill" data-i18n-aria="btnConnectRadio">
+            <span id="controller-pill-dot" class="status-dot"></span>
+            <span id="controller-pill-text" class="controller-pill-text" data-i18n="ctrlDisconnected">鍵盤 / 虛擬搖桿</span>
+          </button>
+
+          <button id="btn-lang-toggle" type="button" class="lang-toggle" aria-label="Switch language">
+            <span id="lang-label-zh" class="lang-active">繁中</span>
+            <span class="lang-sep">|</span>
+            <span id="lang-label-en">EN</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="hangar-main">
+        <section class="hangar-hero-card" aria-labelledby="hero-title">
+          <div class="hangar-heading">
+            <h1 id="hero-title" class="hangar-title" data-i18n="heroTitle">精準 FPV 飛行模擬器</h1>
+            <p class="hangar-subtitle" data-i18n="heroSubtitle">1000 Hz 物理引擎、Actual / Betaflight 雙手感曲線與即插即用遙控器支援。支援 RadioMaster Pocket / EdgeTX、ELRS 與鍵盤雙搖桿。</p>
+          </div>
+
+          <div class="hangar-spec-strip">
+            <div class="spec-cell">
+              <span class="spec-label" data-i18n="specController">目前控制器</span>
+              <span id="hangar-spec-controller" class="spec-value" data-i18n="ctrlDisconnected">鍵盤 / 虛擬搖桿</span>
+            </div>
+            <div class="spec-cell">
+              <span class="spec-label" data-i18n="specPreset">飛行手感預設</span>
+              <span id="hangar-spec-preset" class="spec-value" data-i18n="presetFreestyle">Freestyle 花飛</span>
+            </div>
+          </div>
+
+          <div class="hangar-mode-block">
+            <span class="spec-label" data-i18n="modeLabel">飛行模式</span>
+            <div class="segmented" role="group" aria-label="Session Mode">
+              <button id="btn-mode-free" type="button" class="seg-btn is-active" data-session-mode="free" data-i18n="modeFree">自由練習</button>
+              <button id="btn-mode-trial" type="button" class="seg-btn" data-session-mode="trial" data-i18n="modeTrial">計時穿門（3 圈）</button>
+            </div>
+          </div>
+
+          <div class="hangar-cta-row">
+            <button id="btn-start-flight" type="button" class="btn btn-primary" data-i18n="btnStartFlight">開始飛行</button>
+            <div class="hangar-secondary-grid">
+              <button id="btn-open-connect" type="button" class="btn btn-secondary" data-i18n="btnConnectRadio">連接遙控器</button>
+              <button id="btn-open-calibrate" type="button" class="btn btn-secondary" data-i18n="btnCalibrate">校正精靈</button>
+              <button id="btn-open-rates" type="button" class="btn btn-secondary" data-i18n="btnRates">靈敏度與手感</button>
+              <button id="btn-open-settings" type="button" class="btn btn-secondary" data-i18n="btnSettings">設定</button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="hangar-footer">
+        <div class="keyhint-row">
+          <span class="keyhint-item"><kbd>W</kbd><kbd>S</kbd><kbd>A</kbd><kbd>D</kbd> + <kbd>↑↓←→</kbd> <span data-i18n="hintMove">移動 / 姿態</span></span>
+          <span class="keyhint-item"><kbd>Space</kbd> <span data-i18n="hintArm">解鎖</span></span>
+          <span class="keyhint-item"><kbd>R</kbd> <span data-i18n="hintReset">重置</span></span>
+          <span class="keyhint-item"><kbd>C</kbd> <span data-i18n="hintCam">視角</span></span>
+          <span class="keyhint-item"><kbd>Esc</kbd> <span data-i18n="hintMenu">選單</span></span>
+        </div>
+        <div class="best-lap-footer">
+          <span data-i18n="bestLapLabel">最佳單圈</span>:
+          <span id="hangar-best-lap">--.-- s</span>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Active Flight Betaflight-style OSD -->
+    <div id="osd-root" class="osd-layer" hidden></div>
+
+    <!-- On-screen Virtual Dual Gimbals (auto-shown in keyboard mode during flight) -->
+    <div id="virtual-gimbals-root" class="virtual-gimbals" hidden></div>
+
+    <!-- Quick Floating Flight Action Bar -->
+    <nav id="hud-action-bar" class="hud-action-bar" aria-label="Flight quick actions" hidden>
+      <button id="btn-hud-pause" type="button" tabindex="-1" class="hud-action-btn">
+        <span data-i18n="hudPause">暫停</span>
+        <span class="hud-key">Esc</span>
+      </button>
+      <button id="btn-hud-reset" type="button" tabindex="-1" class="hud-action-btn">
+        <span data-i18n="hudReset">重置</span>
+        <span class="hud-key">R</span>
+      </button>
+      <button id="btn-hud-cam" type="button" tabindex="-1" class="hud-action-btn">
+        <span data-i18n="hudCam">視角</span>
+        <span class="hud-key">C</span>
+      </button>
+      <button id="btn-hud-mode" type="button" tabindex="-1" class="hud-action-btn">
+        <span id="hud-mode-label" data-i18n="flightModeAcro">ACRO</span>
+        <span class="hud-key">M</span>
+      </button>
+      <button id="btn-hud-arm" type="button" tabindex="-1" class="hud-action-btn">
+        <span id="hud-arm-label" data-i18n="hudArm">解鎖</span>
+        <span class="hud-key">Space</span>
+      </button>
+    </nav>
+
+    <!-- Pause Overlay -->
+    <div id="pause-overlay" class="pause-overlay" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
+      <div class="pause-panel">
+        <div>
+          <h2 id="pause-title" class="modal-title" data-i18n="pauseTitle">飛行已暫停</h2>
+          <p class="modal-subtitle" data-i18n="pauseSubtitle">目前物理模擬暫止，按 Esc 或點擊繼續即可回到空中。</p>
+        </div>
+        <div class="pause-actions">
+          <button id="btn-pause-resume" type="button" class="btn btn-primary" data-i18n="btnResume">繼續飛行</button>
+          <button id="btn-pause-restart" type="button" class="btn btn-secondary" data-i18n="btnRestart">重置到起飛點</button>
+          <button id="btn-pause-rates" type="button" class="btn btn-secondary" data-i18n="btnRates">靈敏度與手感</button>
+          <button id="btn-pause-connect" type="button" class="btn btn-secondary" data-i18n="btnConnectRadio">連接遙控器</button>
+          <button id="btn-pause-settings" type="button" class="btn btn-secondary" data-i18n="btnSettings">設定</button>
+          <button id="btn-pause-hangar" type="button" class="btn btn-ghost" data-i18n="btnReturnHangar">返回機庫首頁</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Disconnect / Failsafe Overlay -->
+    <div id="failsafe-overlay" class="failsafe-overlay" role="alertdialog" aria-modal="true" aria-labelledby="failsafe-title" hidden>
+      <div class="failsafe-dialog">
+        <div class="failsafe-title-row">
+          <span class="failsafe-badge" data-i18n="failsafeBadge">FAILSAFE / 失控保護</span>
+        </div>
+        <div>
+          <h2 id="failsafe-title" class="modal-title" data-i18n="failsafeTitle">遙控器連線中斷</h2>
+          <p class="modal-subtitle" data-i18n="failsafeDesc">系統已自動上鎖（Disarmed）並暫停模擬。重新連線後，請先將油門降至 5% 以下，再切換解鎖開關以安全恢復飛行。</p>
+        </div>
+        <div class="failsafe-throttle-meter">
+          <div class="field-row">
+            <span class="field-label" data-i18n="failsafeThrottleLabel">目前油門</span>
+            <span id="failsafe-throttle-val" class="field-val">0%</span>
+          </div>
+          <div class="meter-track">
+            <div id="failsafe-throttle-bar" class="meter-fill meter-fill--ok" style="width: 0%;"></div>
+          </div>
+          <p id="failsafe-hint" class="inline-note" data-i18n="failsafeReadyHint">油門已歸零，可以安全恢復。</p>
+        </div>
+        <div class="failsafe-actions">
+          <button id="btn-failsafe-connect" type="button" class="btn btn-secondary" data-i18n="btnReconnect">重新連接遙控器</button>
+          <button id="btn-failsafe-keyboard" type="button" class="btn btn-secondary" data-i18n="btnUseKeyboard">切換至鍵盤模擬</button>
+          <button id="btn-failsafe-resume" type="button" class="btn btn-primary" data-i18n="btnResumeSafe">安全恢復飛行</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal Mount Containers -->
+    <div id="modal-connect-root"></div>
+    <div id="modal-calibrate-root"></div>
+    <div id="modal-rates-root"></div>
+    <div id="drawer-settings-root"></div>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

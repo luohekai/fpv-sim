@@ -1,0 +1,514 @@
+/* Betaflight-style Crisp Monospace FPV OSD & Virtual Dual Gimbals */
+
+.osd-layer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-osd);
+  pointer-events: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: hsla(0, 0%, 98%, 0.94);
+  text-shadow:
+    0 1px 2px hsla(0, 0%, 0%, 0.92),
+    0 0 6px hsla(0, 0%, 0%, 0.52);
+  user-select: none;
+  transition: opacity var(--dur-mid) var(--ease-out);
+}
+
+.osd-safe {
+  position: absolute;
+  inset: clamp(14px, 2.6vw, 28px);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  grid-template-rows: auto 1fr auto;
+}
+
+/* Top Telemetry Corners */
+.osd-top-left {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: hsla(220, 22%, 6%, 0.44);
+  border: 1px solid hsla(0, 0%, 100%, 0.10);
+  backdrop-filter: blur(4px);
+}
+
+.osd-top-center {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  background: hsla(220, 22%, 6%, 0.42);
+  border: 1px solid hsla(0, 0%, 100%, 0.10);
+  backdrop-filter: blur(4px);
+}
+
+.osd-top-right {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: hsla(220, 22%, 6%, 0.44);
+  border: 1px solid hsla(0, 0%, 100%, 0.10);
+  backdrop-filter: blur(4px);
+}
+
+.osd-value-lg {
+  font-size: clamp(0.95rem, 1.5vw, 1.25rem);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+}
+
+.osd-value {
+  font-size: clamp(0.78rem, 1.15vw, 0.92rem);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.osd-label {
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  opacity: 0.78;
+}
+
+.osd-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.osd-battery-low {
+  color: hsl(4, 92%, 68%);
+}
+
+.osd-race-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 12px;
+  border-radius: var(--radius-xs);
+  background: hsla(220, 22%, 6%, 0.42);
+  border: 1px solid hsla(0, 0%, 100%, 0.14);
+}
+
+.osd-race-lap {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent-cyan);
+}
+
+.osd-race-time {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+/* Center Crosshair & Artificial Horizon Ticks */
+.osd-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 220px;
+  height: 160px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.osd-crosshair {
+  position: relative;
+  width: 22px;
+  height: 14px;
+}
+
+.osd-crosshair::before,
+.osd-crosshair::after {
+  content: '';
+  position: absolute;
+  background: hsla(0, 0%, 100%, 0.76);
+  box-shadow: 0 1px 2px hsla(0, 0%, 0%, 0.9);
+}
+
+.osd-crosshair::before {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  margin-top: -0.75px;
+}
+
+.osd-crosshair::after {
+  left: 50%;
+  top: 2px;
+  bottom: 2px;
+  width: 1.5px;
+  margin-left: -0.75px;
+}
+
+.osd-horizon {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.osd-horizon-line {
+  width: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.osd-horizon-tick {
+  width: 28px;
+  height: 1.5px;
+  background: hsla(0, 0%, 100%, 0.56);
+  box-shadow: 0 1px 2px hsla(0, 0%, 0%, 0.85);
+}
+
+/* Central Armed / Warning Readout */
+.osd-status-center {
+  position: absolute;
+  left: 50%;
+  bottom: 22%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  text-align: center;
+}
+
+.osd-arm-state {
+  font-size: clamp(0.88rem, 1.3vw, 1.05rem);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  padding: 2px 10px;
+  border-radius: 3px;
+}
+
+.osd-arm-state--armed {
+  color: hsl(152, 82%, 64%);
+}
+
+.osd-arm-state--disarmed {
+  color: hsl(38, 96%, 68%);
+}
+
+.osd-arm-state--crashed {
+  color: hsl(4, 92%, 68%);
+  background: hsla(4, 80%, 16%, 0.65);
+}
+
+.osd-warning {
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: hsl(38, 96%, 68%);
+  background: hsla(220, 24%, 6%, 0.62);
+  padding: 3px 10px;
+  border-radius: 3px;
+  border: 1px solid hsla(38, 92%, 56%, 0.32);
+}
+
+.osd-gate-flash {
+  position: absolute;
+  top: 22%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: hsl(188, 92%, 70%);
+  background: hsla(220, 22%, 6%, 0.56);
+  padding: 4px 12px;
+  border-radius: 4px;
+}
+
+.osd-gate-flash--record {
+  color: hsl(152, 80%, 66%);
+}
+
+/* Bottom OSD corners */
+.osd-bottom-left {
+  grid-column: 1;
+  grid-row: 3;
+  justify-self: start;
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: hsla(220, 22%, 6%, 0.48);
+  border: 1px solid hsla(0, 0%, 100%, 0.10);
+  backdrop-filter: blur(4px);
+}
+
+.osd-bottom-center {
+  grid-column: 2;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.osd-bottom-right {
+  grid-column: 3;
+  grid-row: 3;
+  justify-self: end;
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: hsla(220, 22%, 6%, 0.48);
+  border: 1px solid hsla(0, 0%, 100%, 0.10);
+  backdrop-filter: blur(4px);
+}
+
+/* Compact live dual stick overlay */
+.osd-sticks {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.osd-stick-box {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border: 1px solid hsla(0, 0%, 100%, 0.36);
+  border-radius: 4px;
+  background: hsla(220, 20%, 6%, 0.36);
+}
+
+.osd-stick-box::before,
+.osd-stick-box::after {
+  content: '';
+  position: absolute;
+  background: hsla(0, 0%, 100%, 0.18);
+}
+
+.osd-stick-box::before {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.osd-stick-box::after {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+.osd-stick-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: var(--accent-amber);
+  left: 50%;
+  top: 50%;
+  box-shadow: 0 0 0 1px hsla(0, 0%, 0%, 0.8);
+}
+
+/* Quick Floating Action Bar */
+.hud-action-bar {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-hud-bar);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  background: hsla(220, 18%, 10%, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-md), var(--highlight-top);
+  pointer-events: auto;
+}
+
+.hud-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.hud-action-btn:hover {
+  background: hsla(216, 20%, 82%, 0.12);
+  color: var(--ink-primary);
+}
+
+.hud-action-btn.is-armed {
+  color: hsl(152, 74%, 64%);
+  background: hsla(152, 68%, 46%, 0.14);
+}
+
+.hud-action-btn .hud-key {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  color: var(--ink-muted);
+}
+
+/* Draggable Virtual Dual Gimbals (for mouse/touch/keyboard flying) */
+.virtual-gimbals {
+  position: fixed;
+  left: 24px;
+  right: 24px;
+  bottom: 108px;
+  z-index: var(--z-sticks);
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.virtual-gimbal {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  touch-action: none;
+  user-select: none;
+}
+
+.vg-pad {
+  position: relative;
+  width: clamp(112px, 13vw, 146px);
+  height: clamp(112px, 13vw, 146px);
+  border-radius: 50%;
+  background: hsla(220, 18%, 9%, 0.44);
+  border: 1px solid hsla(0, 0%, 100%, 0.22);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow: inset 0 1px 12px hsla(0, 0%, 0%, 0.35);
+  cursor: grab;
+}
+
+.vg-pad:active {
+  cursor: grabbing;
+  border-color: hsla(38, 92%, 56%, 0.55);
+}
+
+.vg-pad::before,
+.vg-pad::after {
+  content: '';
+  position: absolute;
+  background: hsla(0, 0%, 100%, 0.12);
+  pointer-events: none;
+}
+
+.vg-pad::before {
+  left: 50%;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+}
+
+.vg-pad::after {
+  top: 50%;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+}
+
+.vg-knob {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  margin-top: -17px;
+  border-radius: 50%;
+  background: hsla(220, 14%, 22%, 0.9);
+  border: 2px solid hsla(38, 92%, 56%, 0.85);
+  box-shadow: 0 3px 10px hsla(0, 0%, 0%, 0.55);
+  left: 50%;
+  top: 50%;
+  pointer-events: none;
+}
+
+.vg-label {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  color: hsla(0, 0%, 96%, 0.88);
+  background: hsla(220, 22%, 6%, 0.52);
+  border: 1px solid hsla(0, 0%, 100%, 0.10);
+  padding: 2px 8px;
+  border-radius: 4px;
+  text-shadow: 0 1px 2px hsla(0, 0%, 0%, 0.9);
+}
+
+@media (max-width: 720px) {
+  .hud-action-bar {
+    gap: 2px;
+    padding: 4px;
+    max-width: calc(100vw - 16px);
+    overflow-x: auto;
+  }
+
+  .hud-action-btn .hud-key {
+    display: none;
+  }
+
+  .virtual-gimbals {
+    left: 12px;
+    right: 12px;
+    bottom: 102px;
+  }
+
+  .osd-sticks {
+    display: none;
+  }
+}
