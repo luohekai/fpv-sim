@@ -103,6 +103,11 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
         <div class="osd-status-center">
           <div id="osd-arm-state" class="osd-arm-state osd-arm-state--disarmed" data-i18n="osdDisarmed">DISARMED</div>
           <div id="osd-warning" class="osd-warning" hidden></div>
+          <div id="osd-roam-badge" class="osd-roam-badge" data-i18n="osdRoamBadge" hidden>ROAM</div>
+          <div id="osd-roam-hint" class="osd-roam-hint" hidden>
+            <span id="osd-roam-hint-text" data-i18n="osdRoamHint"></span>
+            <span id="osd-roam-speed" class="osd-roam-speed">1.0×</span>
+          </div>
         </div>
 
         <div class="osd-bottom-left">
@@ -181,6 +186,10 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
     els.gateFlash = osdRoot.querySelector('#osd-gate-flash');
     els.armState = osdRoot.querySelector('#osd-arm-state');
     els.warning = osdRoot.querySelector('#osd-warning');
+    els.roamBadge = osdRoot.querySelector('#osd-roam-badge');
+    els.roamHint = osdRoot.querySelector('#osd-roam-hint');
+    els.roamHintText = osdRoot.querySelector('#osd-roam-hint-text');
+    els.roamSpeed = osdRoot.querySelector('#osd-roam-speed');
     els.alt = osdRoot.querySelector('#osd-alt');
     els.spd = osdRoot.querySelector('#osd-spd');
     els.sticks = osdRoot.querySelector('#osd-sticks');
@@ -314,8 +323,37 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
     els.landmark.hidden = false;
   }
 
-  function update({ simState, controlFrame, diagnostics, raceState, cameraMode, bestLapTimeSec, nowMs, mapId, landmark }) {
+  let roamSpeedMul = 1.0;
+
+  function setRoamHint(speedMul) {
+    if (Number.isFinite(speedMul) && speedMul > 0) {
+      roamSpeedMul = speedMul;
+      if (els.roamSpeed) els.roamSpeed.textContent = `${roamSpeedMul.toFixed(1)}×`;
+    }
+  }
+
+  function getVirtualStickInput() {
+    return {
+      leftActive: leftStick.activePointer !== null,
+      leftX: leftStick.x,
+      leftY: leftStick.y,
+      rightActive: rightStick.activePointer !== null,
+      rightX: rightStick.x,
+      rightY: rightStick.y,
+    };
+  }
+
+  function update({ simState, controlFrame, diagnostics, raceState, cameraMode, bestLapTimeSec, nowMs, mapId, landmark, roamSpeed }) {
     if (!visible) return;
+
+    const isRoam = cameraMode === 'roam';
+    osdRoot.classList.toggle('is-roam', isRoam);
+    if (els.roamBadge) els.roamBadge.hidden = !isRoam;
+    if (els.roamHint) els.roamHint.hidden = !isRoam;
+    if (Number.isFinite(roamSpeed) && roamSpeed > 0) {
+      roamSpeedMul = roamSpeed;
+    }
+    if (els.roamSpeed) els.roamSpeed.textContent = `${roamSpeedMul.toFixed(1)}×`;
 
     updateLandmark(mapId, landmark);
 
@@ -377,16 +415,19 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
       els.gateFlash.hidden = true;
     }
 
-    // Artificial Horizon subtle tick marks
-    if (config.showHorizon && els.horizon) {
+    // Artificial Horizon subtle tick marks (hidden via .is-roam during free-roam exploration)
+    if (!isRoam && config.showHorizon && els.horizon) {
       const rollDeg = simState.eulerDeg?.roll ?? 0;
       const pitchDeg = simState.eulerDeg?.pitch ?? 0;
       const pitchOffsetPx = Math.max(-45, Math.min(45, pitchDeg * 1.4));
       els.horizon.style.transform = `rotate(${rollDeg.toFixed(1)}deg) translateY(${pitchOffsetPx.toFixed(1)}px)`;
     }
 
-    // Armed / Disarmed / Crash / Arm block warnings
-    if (simState.crashed) {
+    // Armed / Disarmed / Crash / Arm block warnings (suppressed while peacefully roaming disarmed)
+    if (isRoam && !simState.armed && !controlFrame.armed) {
+      els.armState.textContent = '';
+      els.warning.hidden = true;
+    } else if (simState.crashed) {
       els.armState.textContent = t('osdCrashed');
       els.armState.className = 'osd-arm-state osd-arm-state--crashed';
       els.warning.hidden = true;
@@ -452,6 +493,8 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
   return {
     setVisible,
     setConfig,
+    setRoamHint,
+    getVirtualStickInput,
     resetVirtualSticks,
     triggerGateFlash,
     update,

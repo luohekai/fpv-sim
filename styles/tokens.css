@@ -46,12 +46,13 @@
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', 'Consolas', 'Menlo', ui-monospace, monospace;
 
   /* Type scale */
-  --text-xs: 0.72rem;
-  --text-sm: 0.8125rem;
-  --text-base: 0.915rem;
-  --text-md: 1.02rem;
-  --text-lg: 1.2rem;
-  --text-xl: 1.5rem;
+  --text-2xs: 0.75rem;
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.95rem;
+  --text-md: 1.06rem;
+  --text-lg: 1.24rem;
+  --text-xl: 1.52rem;
   --text-hero: clamp(2rem, 3.6vw, 3rem);
 
   /* Radii */
@@ -102,6 +103,23 @@
 }
 
 html,
+html[data-font-scale="standard"] {
+  font-size: 16px;
+}
+
+html[data-font-scale="medium"] {
+  font-size: 18px;
+}
+
+html[data-font-scale="large"] {
+  font-size: 20px;
+}
+
+html[data-font-scale="xlarge"] {
+  font-size: 22px;
+}
+
+html,
 body {
   margin: 0;
   padding: 0;
@@ -111,10 +129,13 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
-  font-size: 16px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  font-size: 1rem;
 }
 
 button,

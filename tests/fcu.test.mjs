@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { DRONE_RADIUS, createCollisionResolver } from '../src/world/collision.js';
 import {
   FCU_BOUNDS,
   FCU_BUILDINGS,
   FCU_CITY_BLOCKS,
+  FCU_DATA_ATTRIBUTION,
+  FCU_GEO_ORIGIN,
   FCU_GRANDSTAND,
   FCU_SPAWN_POINTS,
   FCU_STREET_LAMPS,
@@ -16,6 +21,10 @@ import {
   findNearestFcuLandmark,
   getFcuBuildingParts,
 } from '../src/world/fcuCampusData.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const GLB_PATH = path.join(REPO_ROOT, 'assets', 'models', 'fcu_campus.glb');
 
 const shapes = buildFcuCollisionShapes();
 
@@ -29,9 +38,21 @@ function makeState(pos, vel = [0, 0, 0]) {
   };
 }
 
+test('FCU geo origin and open-data attribution metadata are exported', () => {
+  assert.equal(FCU_GEO_ORIGIN.lat, 24.17945);
+  assert.equal(FCU_GEO_ORIGIN.lon, 120.64965);
+  assert.equal(FCU_GEO_ORIGIN.datum, 'WGS84 / TWD97');
+  assert.equal(FCU_GEO_ORIGIN.scaleMetersPerUnit, 1.0);
+
+  assert.ok(FCU_DATA_ATTRIBUTION.zh.includes('OpenStreetMap'));
+  assert.ok(FCU_DATA_ATTRIBUTION.en.includes('ODbL 1.0'));
+  assert.ok(FCU_DATA_ATTRIBUTION.en.includes('OGDL-Taiwan-1.0'));
+  assert.equal(FCU_DATA_ATTRIBUTION.licenseUrl, 'https://www.openstreetmap.org/copyright');
+});
+
 test('FCU spawn points exist with bilingual labels and are collision-free', () => {
-  assert.equal(FCU_SPAWN_POINTS.length, 4);
-  const expectedIds = ['track', 'maingate', 'virtuosi', 'aero'];
+  assert.equal(FCU_SPAWN_POINTS.length, 6);
+  const expectedIds = ['track', 'maingate', 'fountain', 'virtuosi', 'aero', 'gym'];
   assert.deepEqual(FCU_SPAWN_POINTS.map((s) => s.id), expectedIds);
 
   for (const sp of FCU_SPAWN_POINTS) {
@@ -45,6 +66,42 @@ test('FCU spawn points exist with bilingual labels and are collision-free', () =
     const hoverHit = findFcuOverlap([sp.position[0], 2.0, sp.position[2]], 0.5, shapes);
     assert.equal(hoverHit, null, `spawn ${sp.id} hover overlaps ${hoverHit?.tag}`);
   }
+});
+
+test('assets/models/fcu_campus.glb is a valid glTF 2.0 binary with semantic layer nodes', () => {
+  assert.ok(fs.existsSync(GLB_PATH), `missing ${GLB_PATH}`);
+  const buf = fs.readFileSync(GLB_PATH);
+  assert.ok(buf.byteLength >= 100 * 1024, `GLB unexpectedly small: ${buf.byteLength} bytes`);
+  assert.ok(buf.byteLength <= 2.5 * 1024 * 1024, `GLB exceeds 2.5 MB budget: ${buf.byteLength} bytes`);
+
+  const magic = buf.readUInt32LE(0);
+  const version = buf.readUInt32LE(4);
+  const declaredLen = buf.readUInt32LE(8);
+  assert.equal(magic, 0x46546c67, 'invalid glTF binary magic');
+  assert.equal(version, 2, 'expected glTF version 2');
+  assert.equal(declaredLen, buf.byteLength, 'GLB header length mismatch');
+
+  const jsonLen = buf.readUInt32LE(12);
+  const jsonType = buf.readUInt32LE(16);
+  assert.equal(jsonType, 0x4e4f534a, 'first chunk must be JSON');
+  const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+
+  const nodeNames = (gltf.nodes || []).map((n) => n.name);
+  const expectedNodes = [
+    'FCU_Campus_Root',
+    'FCU_Terrain_Roads_Plazas',
+    'FCU_Landmarks_Primary',
+    'FCU_Buildings_Academic',
+    'FCU_Sports_Structures',
+    'FCU_Detail_Tier1',
+    'FCU_Context_Tier2',
+  ];
+  for (const name of expectedNodes) {
+    assert.ok(nodeNames.includes(name), `GLB missing expected node: ${name}`);
+  }
+
+  const primCount = (gltf.meshes || []).reduce((sum, m) => sum + (m.primitives?.length || 0), 0);
+  assert.ok(primCount > 0 && primCount <= 45, `unexpected primitive count: ${primCount}`);
 });
 
 test('400 m track has realistic 1:1 dimensions', () => {

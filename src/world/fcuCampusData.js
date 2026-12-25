@@ -25,6 +25,19 @@ export const FCU_BOUNDS = Object.freeze({
   ceilY: 180,
 });
 
+export const FCU_GEO_ORIGIN = Object.freeze({
+  lat: 24.17945,
+  lon: 120.64965,
+  datum: 'WGS84 / TWD97',
+  scaleMetersPerUnit: 1.0,
+});
+
+export const FCU_DATA_ATTRIBUTION = Object.freeze({
+  zh: 'OpenStreetMap (ODbL 1.0)・內政部國土測繪中心開放資料參考座標 (OGDL-Taiwan-1.0)・逢甲大學公開校園平面圖',
+  en: 'OpenStreetMap (ODbL 1.0) · NLSC Taiwan Open Data ref (OGDL-Taiwan-1.0) · FCU Public Campus Plan',
+  licenseUrl: 'https://www.openstreetmap.org/copyright',
+});
+
 // ---------------------------------------------------------------------------
 // Buildings
 // shape: 'box' | 'ushape' | 'quad' | 'lshape' | 'winged'
@@ -226,8 +239,10 @@ export function distanceToRoad(x, z, r) {
 export const FCU_SPAWN_POINTS = Object.freeze([
   Object.freeze({ id: 'track', zh: '綜合運動場', en: 'Track & Field', position: Object.freeze([4, 0.35, -130]), yawDeg: 180 }),
   Object.freeze({ id: 'maingate', zh: '正門・榕榕大道', en: 'Main Gate · Banyan Blvd', position: Object.freeze([-126, 0.35, 75]), yawDeg: -90 }),
+  Object.freeze({ id: 'fountain', zh: '噴水池・人言廣場', en: 'Fountain · Ren-Yan Plaza', position: Object.freeze([16, 0.35, 10]), yawDeg: 35 }),
   Object.freeze({ id: 'virtuosi', zh: '水湳・共善樓', en: 'Shuinan · Virtuosi Hall', position: Object.freeze([152, 0.35, 54]), yawDeg: -90 }),
   Object.freeze({ id: 'aero', zh: '科航館・圖書館', en: 'Aero Bldg · Library Plaza', position: Object.freeze([34, 0.35, 136]), yawDeg: 0 }),
+  Object.freeze({ id: 'gym', zh: '體育館・學思園', en: 'Sports Center · Xuesi Garden', position: Object.freeze([-28, 0.35, -214]), yawDeg: -35 }),
 ]);
 
 // ---------------------------------------------------------------------------

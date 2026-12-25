@@ -14,6 +14,9 @@ import {
   MAP_IDS,
   DEFAULT_MAP_ID,
   DEFAULT_SPAWN_ID,
+  FONT_SCALES,
+  DEFAULT_FONT_SCALE,
+  normalizeFontScale,
   loadAllPrefs,
   saveItem,
   removeItem,
@@ -24,15 +27,17 @@ import { createRatesStudio } from './ui/ratesCanvas.js';
 import { createSettingsPanel } from './ui/settingsPanel.js';
 import { createOsdRenderer } from './ui/osdRenderer.js';
 
-const CAMERA_MODES = ['fpv', 'chase', 'los'];
+const CAMERA_MODES = ['fpv', 'chase', 'los', 'roam'];
 const FLIGHT_MODES = ['acro', 'angle', 'horizon'];
 
 // Fallback FCU spawn metadata (used only if the world module doesn't expose getSpawnPoints yet)
 const FALLBACK_FCU_SPAWNS = [
-  { id: 'track', zh: '綜合運動場', en: 'Athletics Field' },
-  { id: 'maingate', zh: '正門・榕榕大道', en: 'Main Gate · Banyan Ave' },
+  { id: 'track', zh: '綜合運動場', en: 'Track & Field' },
+  { id: 'maingate', zh: '正門・榕榕大道', en: 'Main Gate · Banyan Blvd' },
+  { id: 'fountain', zh: '噴水池・人言廣場', en: 'Fountain · Ren-Yan Plaza' },
   { id: 'virtuosi', zh: '水湳・共善樓', en: 'Shuinan · Virtuosi Hall' },
-  { id: 'aero', zh: '科航館・圖書館', en: 'Aerospace Bldg · Library' },
+  { id: 'aero', zh: '科航館・圖書館', en: 'Aero Bldg · Library Plaza' },
+  { id: 'gym', zh: '體育館・學思園', en: 'Sports Center · Xuesi Garden' },
 ];
 
 const LANDMARK_POLL_MS = 250;
@@ -67,6 +72,10 @@ function bootstrap() {
   const prefs = loadAllPrefs();
   setLocale(prefs.locale || 'zh-TW');
 
+  let fontScale = normalizeFontScale(prefs.fontScale || DEFAULT_FONT_SCALE);
+  let labelsVisible = prefs.showBuildingLabels !== false;
+  document.documentElement.dataset.fontScale = fontScale;
+
   const appRoot = document.getElementById('app-root');
   const viewportStage = document.getElementById('viewport-stage');
   const webglFallback = document.getElementById('webgl-fallback');
@@ -75,6 +84,8 @@ function bootstrap() {
   const pauseOverlay = document.getElementById('pause-overlay');
   const failsafeOverlay = document.getElementById('failsafe-overlay');
   const toastContainer = document.getElementById('toast-container');
+  const modelLoadingPill = document.getElementById('model-loading-pill');
+  const modelLoadingText = document.getElementById('model-loading-text');
 
   // Toast feedback
   function showToast(message, tone = 'ok') {
@@ -110,6 +121,23 @@ function bootstrap() {
   let lastDiag = null;
   let rafId = null;
 
+  // Free-roam camera explorer state
+  let roamSpeed = 1.0;
+  const roamKeys = new Set();
+  const roamDrag = { active: false, pointerId: null, lastX: 0, lastY: 0 };
+
+  function updateModelLoadingUi(loadState) {
+    if (!modelLoadingPill) return;
+    const show = mapId === 'fcu' && Boolean(loadState?.loading);
+    modelLoadingPill.hidden = !show;
+    if (show && modelLoadingText) {
+      const pct = typeof loadState.progress === 'number' && loadState.progress > 0 && loadState.progress < 1
+        ? ` ${Math.round(loadState.progress * 100)}%`
+        : '';
+      modelLoadingText.textContent = `${t('loadingCampusModel')}${pct}`;
+    }
+  }
+
   // Saved quad params merged over defaults
   const initialQuadParams = prefs.quadParams
     ? mergeDeep(cloneJson(DEFAULT_QUAD_PARAMS), prefs.quadParams)
@@ -122,8 +150,18 @@ function bootstrap() {
   };
 
   // Initialize core subsystems
-  const world = createWorld({ container: viewportStage, quality: prefs.quality || 'high', mapId, spawnId });
+  const world = createWorld({
+    container: viewportStage,
+    quality: prefs.quality || 'high',
+    mapId,
+    spawnId,
+    labelsVisible,
+    onLoadStateChange: updateModelLoadingUi,
+  });
   world.setCameraConfig(initialCameraConfig);
+  if (typeof world.setLabelsVisible === 'function') {
+    world.setLabelsVisible(labelsVisible);
+  }
   if (typeof world.getMap === 'function') {
     const actual = world.getMap();
     if (MAP_IDS.includes(actual) && actual !== mapId) {
@@ -204,6 +242,30 @@ function bootstrap() {
     const loc = getLocale();
     document.getElementById('lang-label-zh').classList.toggle('lang-active', loc === 'zh-TW');
     document.getElementById('lang-label-en').classList.toggle('lang-active', loc === 'en');
+  }
+
+  function fontScaleLabelText(scale) {
+    if (scale === 'standard') return t('fontScaleStandard');
+    if (scale === 'large') return t('fontScaleLarge');
+    if (scale === 'xlarge') return t('fontScaleXlarge');
+    return t('fontScaleMedium');
+  }
+
+  function updateFontScaleUi() {
+    const lbl = document.getElementById('font-scale-label');
+    if (lbl) lbl.textContent = fontScaleLabelText(fontScale);
+    const btn = document.getElementById('btn-font-scale');
+    if (btn) btn.title = `${t('toastFontScale')}: ${fontScaleLabelText(fontScale)}`;
+  }
+
+  function applyFontScale(nextScale, { announce = false } = {}) {
+    fontScale = normalizeFontScale(nextScale);
+    document.documentElement.dataset.fontScale = fontScale;
+    saveItem(STORAGE_KEYS.fontScale, fontScale);
+    updateFontScaleUi();
+    settingsPanel?.setFontScale?.(fontScale);
+    requestAnimationFrame(() => world.resize());
+    if (announce) showToast(`${t('toastFontScale')}: ${fontScaleLabelText(fontScale)}`, 'ok');
   }
 
   function updateBestLapUi() {
@@ -293,10 +355,23 @@ function bootstrap() {
   const settingsPanel = createSettingsPanel({
     root: document.getElementById('drawer-settings-root'),
     initialSettings: {
+      fontScale,
+      labelsVisible,
       quality: prefs.quality || 'high',
       crashDamage,
       audio: prefs.audio,
       osd: prefs.osd,
+    },
+    onFontScaleChange: (scale) => {
+      applyFontScale(scale, { announce: true });
+    },
+    onLabelsVisibleChange: (visible) => {
+      labelsVisible = Boolean(visible);
+      saveItem(STORAGE_KEYS.showBuildingLabels, labelsVisible);
+      if (typeof world.setLabelsVisible === 'function') {
+        world.setLabelsVisible(labelsVisible);
+      }
+      showToast(labelsVisible ? t('toastLabelsOn') : t('toastLabelsOff'), 'ok');
     },
     onQualityChange: (q) => {
       world.setQuality(q);
@@ -407,6 +482,9 @@ function bootstrap() {
     if (sessionBlock) sessionBlock.hidden = isFcu;
     const pausePills = document.getElementById('pause-spawn-pills');
     if (pausePills) pausePills.hidden = !isFcu;
+    const attrEl = document.getElementById('fcu-attribution');
+    if (attrEl) attrEl.hidden = !isFcu;
+    updateModelLoadingUi(typeof world.getLoadingState === 'function' ? world.getLoadingState() : null);
     renderSpawnPills(document.getElementById('hangar-spawn-pills'));
     renderSpawnPills(pausePills);
     document.getElementById('btn-mode-free')?.classList.toggle('is-active', sessionMode === 'free');
@@ -499,11 +577,43 @@ function bootstrap() {
     return currentLandmark;
   }
 
+  function clearRoamInputs() {
+    roamKeys.clear();
+    roamDrag.active = false;
+    roamDrag.pointerId = null;
+  }
+
+  function exitRoamToFpv(toastMsg = null) {
+    if (world.getCameraMode() !== 'roam') return false;
+    clearRoamInputs();
+    world.setCameraMode('fpv');
+    if (lastDiag?.source === 'keyboard') {
+      hub.setVirtualStick('left', 0, -1);
+      osd.resetVirtualSticks();
+    }
+    hub.disarm();
+    if (toastMsg) showToast(toastMsg, 'ok');
+    return true;
+  }
+
   function cycleCamera() {
     const cur = world.getCameraMode();
     const next = CAMERA_MODES[(CAMERA_MODES.indexOf(cur) + 1) % CAMERA_MODES.length];
+    if (cur === 'roam' && next !== 'roam') {
+      clearRoamInputs();
+      if (lastDiag?.source === 'keyboard') {
+        hub.setVirtualStick('left', 0, -1);
+        osd.resetVirtualSticks();
+      }
+    }
     world.setCameraMode(next);
-    showToast(`${t('toastCameraSwitched')}: ${next.toUpperCase()}`, 'ok');
+    if (next === 'roam') {
+      clearRoamInputs();
+      osd.setRoamHint?.(roamSpeed);
+      showToast(t('toastRoamHint'), 'ok');
+    } else {
+      showToast(`${t('toastCameraSwitched')}: ${next.toUpperCase()}`, 'ok');
+    }
   }
 
   function cycleFlightMode() {
@@ -522,6 +632,7 @@ function bootstrap() {
     view = 'flight';
     paused = false;
     failsafeActive = false;
+    clearRoamInputs();
     appRoot.setAttribute('data-view', 'flight');
     hangarOverlay.hidden = true;
     pauseOverlay.hidden = true;
@@ -541,6 +652,7 @@ function bootstrap() {
     view = 'hangar';
     paused = false;
     failsafeActive = false;
+    clearRoamInputs();
     hub.disarm();
     appRoot.setAttribute('data-view', 'hangar');
     hangarOverlay.hidden = false;
@@ -555,6 +667,7 @@ function bootstrap() {
   function setPaused(next) {
     if (view !== 'flight' || failsafeActive) return;
     paused = Boolean(next);
+    if (paused) clearRoamInputs();
     pauseOverlay.hidden = !paused;
   }
 
@@ -597,6 +710,7 @@ function bootstrap() {
     const next = toggleLocale();
     saveItem(STORAGE_KEYS.locale, next);
     updateLangToggleUi();
+    updateFontScaleUi();
     connectionModal.refreshLocale();
     calibrationWizard.refreshLocale();
     ratesStudio.refreshLocale();
@@ -605,6 +719,11 @@ function bootstrap() {
     syncMapUi();
     updateHangarMeta(lastDiag);
     updateBestLapUi();
+  });
+
+  document.getElementById('btn-font-scale')?.addEventListener('click', () => {
+    const next = FONT_SCALES[(FONT_SCALES.indexOf(fontScale) + 1) % FONT_SCALES.length];
+    applyFontScale(next, { announce: true });
   });
 
   document.getElementById('btn-controller-pill').addEventListener('click', () => connectionModal.open());
@@ -665,6 +784,7 @@ function bootstrap() {
   document.getElementById('btn-hud-arm').addEventListener('click', (e) => {
     e.currentTarget.blur();
     audio.unlock();
+    if (exitRoamToFpv(t('toastRoamExitFpv'))) return;
     hub.toggleArm();
   });
 
@@ -702,7 +822,28 @@ function bootstrap() {
     pauseOverlay.hidden = true;
   });
 
-  // Global keyboard shortcuts (Esc pause/close modal)
+  // Global keyboard shortcuts (Esc pause/close modal; Space in roam exits safely to FPV)
+  const ROAM_KEY_CODES = new Set([
+    'KeyW', 'KeyS', 'KeyA', 'KeyD',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    'KeyE', 'KeyQ', 'ShiftLeft', 'ShiftRight',
+  ]);
+
+  window.addEventListener('keydown', (e) => {
+    const tag = e.target?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const inActiveFlight = view === 'flight' && !paused && !failsafeActive && !anyModalOpen();
+    if (e.code === 'Space' && inActiveFlight && world.getCameraMode() === 'roam') {
+      e.preventDefault();
+      e.stopPropagation();
+      exitRoamToFpv(t('toastRoamExitFpv'));
+      return;
+    }
+    if (ROAM_KEY_CODES.has(e.code)) {
+      roamKeys.add(e.code);
+    }
+  }, true);
+
   window.addEventListener('keydown', (e) => {
     const tag = e.target?.tagName?.toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
@@ -715,6 +856,55 @@ function bootstrap() {
       }
     }
   });
+
+  window.addEventListener('keyup', (e) => {
+    roamKeys.delete(e.code);
+  });
+
+  window.addEventListener('blur', clearRoamInputs);
+
+  // Free-roam mouse drag / 1-finger touch drag to look around, wheel to adjust glide speed
+  viewportStage.addEventListener('pointerdown', (e) => {
+    const inRoam = view === 'flight' && !paused && !failsafeActive && !anyModalOpen() && world.getCameraMode() === 'roam';
+    if (!inRoam) return;
+    if (e.pointerType !== 'touch' && e.button !== 0) return;
+    roamDrag.active = true;
+    roamDrag.pointerId = e.pointerId;
+    roamDrag.lastX = e.clientX;
+    roamDrag.lastY = e.clientY;
+    viewportStage.setPointerCapture?.(e.pointerId);
+  });
+
+  viewportStage.addEventListener('pointermove', (e) => {
+    if (!roamDrag.active || roamDrag.pointerId !== e.pointerId) return;
+    if (view !== 'flight' || paused || failsafeActive || anyModalOpen() || world.getCameraMode() !== 'roam') {
+      clearRoamInputs();
+      return;
+    }
+    const dx = e.clientX - roamDrag.lastX;
+    const dy = e.clientY - roamDrag.lastY;
+    roamDrag.lastX = e.clientX;
+    roamDrag.lastY = e.clientY;
+    world.nudgeRoam?.({ yawDelta: -dx * 0.0048, pitchDelta: -dy * 0.0042 }, 0);
+  });
+
+  const endRoamDrag = (e) => {
+    if (roamDrag.pointerId === e.pointerId) {
+      roamDrag.active = false;
+      roamDrag.pointerId = null;
+    }
+  };
+  viewportStage.addEventListener('pointerup', endRoamDrag);
+  viewportStage.addEventListener('pointercancel', endRoamDrag);
+
+  viewportStage.addEventListener('wheel', (e) => {
+    const inRoam = view === 'flight' && !paused && !failsafeActive && !anyModalOpen() && world.getCameraMode() === 'roam';
+    if (!inRoam) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.18 : 0.85;
+    roamSpeed = Math.max(0.3, Math.min(4.0, roamSpeed * factor));
+    osd.setRoamHint?.(roamSpeed);
+  }, { passive: false });
 
   // Responsive resizing
   const handleResize = () => world.resize();
@@ -729,6 +919,7 @@ function bootstrap() {
   applyTranslations(document);
   updateCapabilityBadges();
   updateLangToggleUi();
+  updateFontScaleUi();
   updateBestLapUi();
   updateHangarMeta(null);
   syncMapUi();
@@ -786,11 +977,61 @@ function bootstrap() {
       armLbl.textContent = armedNow ? t('hudDisarm') : t('hudArm');
     }
 
-    // Physics step & world update
+    // Physics step & free-roam camera update
     let state = sim.getState();
     const shouldStep = view === 'flight' && !paused && !failsafeActive && !anyModalOpen();
 
     if (shouldStep) {
+      if (world.getCameraMode() === 'roam' && controlFrame.armed) {
+        clearRoamInputs();
+        world.setCameraMode('fpv');
+        showToast(t('toastRoamExitArm'), 'ok');
+      }
+
+      if (world.getCameraMode() === 'roam' && typeof world.nudgeRoam === 'function') {
+        const boost = roamKeys.has('ShiftLeft') || roamKeys.has('ShiftRight') ? 2.2 : 1.0;
+        const moveScale = roamSpeed * boost;
+        let fwd = (roamKeys.has('KeyW') || roamKeys.has('ArrowUp') ? 1 : 0)
+          - (roamKeys.has('KeyS') || roamKeys.has('ArrowDown') ? 1 : 0);
+        let right = (roamKeys.has('KeyD') || roamKeys.has('ArrowRight') ? 1 : 0)
+          - (roamKeys.has('KeyA') || roamKeys.has('ArrowLeft') ? 1 : 0);
+        let up = (roamKeys.has('KeyE') ? 1 : 0) - (roamKeys.has('KeyQ') ? 1 : 0);
+        let yawDelta = 0;
+
+        // Add active virtual gimbal deflection (ignored when idle so resting throttle=0 won't dive)
+        const vStick = osd.getVirtualStickInput?.();
+        if (vStick?.rightActive) {
+          fwd += vStick.rightY;
+          right += vStick.rightX;
+        }
+        if (vStick?.leftActive) {
+          yawDelta += -vStick.leftX * 1.6 * dtSec;
+          up += vStick.leftY;
+        }
+
+        // Hardware radio sticks also glide the roam camera seamlessly
+        if (diagnostics?.source && diagnostics.source !== 'keyboard' && diagnostics.connected) {
+          fwd += controlFrame.pitch || 0;
+          right += controlFrame.roll || 0;
+          yawDelta += -(controlFrame.yaw || 0) * 1.6 * dtSec;
+          const thrOff = (controlFrame.throttle ?? 0.5) - 0.5;
+          if (Math.abs(thrOff) > 0.08) up += thrOff * 2;
+        }
+
+        if (fwd !== 0 || right !== 0 || up !== 0 || yawDelta !== 0) {
+          world.nudgeRoam(
+            {
+              forward: fwd * moveScale,
+              right: right * moveScale,
+              up: up * moveScale,
+              yawDelta,
+              pitchDelta: 0,
+            },
+            dtSec
+          );
+        }
+      }
+
       state = sim.step(dtSec, controlFrame, collisionResolver);
 
       // Crash foley trigger
@@ -832,16 +1073,21 @@ function bootstrap() {
     world.updateVisuals(state, dtSec);
 
     if (view === 'flight') {
+      const camMode = world.getCameraMode();
+      const landmarkPos = camMode === 'roam' && typeof world.getRoamPosition === 'function'
+        ? world.getRoamPosition()
+        : state.position;
       osd.update({
         simState: state,
         controlFrame,
         diagnostics,
         raceState: world.getRaceState(),
-        cameraMode: world.getCameraMode(),
+        cameraMode: camMode,
         bestLapTimeSec,
         nowMs,
         mapId,
-        landmark: pollLandmark(nowMs, state.position),
+        landmark: pollLandmark(nowMs, landmarkPos),
+        roamSpeed,
       });
     }
 

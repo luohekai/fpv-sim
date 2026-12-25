@@ -100,6 +100,8 @@ export function createWorld({
   quality = 'high',
   mapId = 'fcu',
   spawnId = 'track',
+  labelsVisible = true,
+  onLoadStateChange = null,
 } = {}) {
   const aeroShapes = buildCollisionShapes();
   const fcuShapes = buildFcuCollisionShapes();
@@ -108,6 +110,7 @@ export function createWorld({
   let currentMapId = normalizeMapId(mapId);
   let currentSpawn = resolveSpawnPoint(currentMapId, spawnId);
   let currentQuality = normalizeQuality(quality);
+  let currentLabelsVisible = Boolean(labelsVisible);
   let cameraMode = 'fpv';
   let cameraConfig = {
     fovDeg: 112,
@@ -116,8 +119,41 @@ export function createWorld({
   };
   let elapsedSec = 0;
 
+  let loadState = {
+    loading: false,
+    progress: 1,
+    ready: true,
+    error: null,
+    source: 'procedural',
+  };
+
+  function emitLoadState(nextState) {
+    loadState = {
+      loading: Boolean(nextState.loading),
+      progress: Number.isFinite(nextState.progress) ? Math.max(0, Math.min(1, nextState.progress)) : 0,
+      ready: Boolean(nextState.ready),
+      error: nextState.error || null,
+      source: nextState.source === 'glb' ? 'glb' : 'procedural',
+    };
+    if (typeof onLoadStateChange === 'function') {
+      try {
+        onLoadStateChange({ ...loadState });
+      } catch {
+        // Ignore UI callback errors
+      }
+    }
+  }
+
+  function getLoadingState() {
+    return { ...loadState };
+  }
+
   function getMap() {
     return currentMapId;
+  }
+
+  function getActiveBounds() {
+    return currentMapId === 'fcu' ? FCU_BOUNDS : ARENA_BOUNDS;
   }
 
   function getSpawnPoints() {
@@ -179,6 +215,28 @@ export function createWorld({
 
   // Fallback headless world when WebGL is unavailable
   function createFallbackWorld() {
+    const roamState = {
+      x: currentSpawn.position[0],
+      y: Math.max(6.5, currentSpawn.position[1] + 6.5),
+      z: currentSpawn.position[2],
+      yaw: (Number(currentSpawn.yawDeg) || 0) * (Math.PI / 180),
+      pitch: -0.18,
+    };
+
+    function resetFallbackRoam() {
+      const yaw = (Number(currentSpawn.yawDeg) || 0) * (Math.PI / 180);
+      const fx = -Math.sin(yaw);
+      const fz = -Math.cos(yaw);
+      const b = getActiveBounds();
+      roamState.yaw = yaw;
+      roamState.pitch = -0.18;
+      roamState.x = Math.max(-(b.halfX - 2), Math.min(b.halfX - 2, currentSpawn.position[0] - fx * 12));
+      roamState.z = Math.max(-(b.halfZ - 2), Math.min(b.halfZ - 2, currentSpawn.position[2] - fz * 12));
+      roamState.y = Math.max(1.6, Math.min(b.ceilY - 2, Math.max(6.5, currentSpawn.position[1] + 6.5)));
+    }
+    resetFallbackRoam();
+    emitLoadState({ loading: false, progress: 1, ready: true, error: null, source: 'procedural' });
+
     return {
       webglSupported: false,
       getMap,
@@ -190,10 +248,16 @@ export function createWorld({
           currentSpawn = resolveSpawnPoint(currentMapId, nextSpawnId ?? currentSpawn.id);
         }
         if (currentMapId !== 'aeropark') gateTracker.stopTimeTrial();
+        resetFallbackRoam();
+        emitLoadState({ loading: false, progress: 1, ready: true, error: null, source: 'procedural' });
         return getSpawnPose();
       },
       getSpawnPoints,
-      setSpawnPoint: setSpawnPointCore,
+      setSpawnPoint(nextSpawnId) {
+        const pose = setSpawnPointCore(nextSpawnId);
+        resetFallbackRoam();
+        return pose;
+      },
       getSpawnPose,
       getCollisionResolver,
       getNearestLandmark,
@@ -202,12 +266,39 @@ export function createWorld({
       stopTimeTrial,
       getRaceState,
       setCameraMode(mode) {
-        if (mode === 'fpv' || mode === 'chase' || mode === 'los') cameraMode = mode;
+        if (mode === 'fpv' || mode === 'chase' || mode === 'los' || mode === 'roam') {
+          if (mode === 'roam' && cameraMode !== 'roam') resetFallbackRoam();
+          cameraMode = mode;
+        }
         return cameraMode;
       },
       getCameraMode() {
         return cameraMode;
       },
+      nudgeRoam({ forward = 0, right = 0, up = 0, yawDelta = 0, pitchDelta = 0 } = {}, dtSec = 0.016) {
+        const dt = Math.min(Math.max(Number.isFinite(dtSec) ? dtSec : 0.016, 0), 0.1);
+        if (Number.isFinite(yawDelta)) roamState.yaw += yawDelta;
+        if (Number.isFinite(pitchDelta)) roamState.pitch = Math.max(-1.42, Math.min(1.42, roamState.pitch + pitchDelta));
+        const fx = -Math.sin(roamState.yaw);
+        const fz = -Math.cos(roamState.yaw);
+        const rx = Math.cos(roamState.yaw);
+        const rz = -Math.sin(roamState.yaw);
+        const b = getActiveBounds();
+        const fwd = Number.isFinite(forward) ? forward : 0;
+        const rgt = Number.isFinite(right) ? right : 0;
+        const vert = Number.isFinite(up) ? up : 0;
+        roamState.x = Math.max(-(b.halfX - 2), Math.min(b.halfX - 2, roamState.x + (fx * fwd + rx * rgt) * 28 * dt));
+        roamState.z = Math.max(-(b.halfZ - 2), Math.min(b.halfZ - 2, roamState.z + (fz * fwd + rz * rgt) * 28 * dt));
+        roamState.y = Math.max(1.6, Math.min(b.ceilY - 2, roamState.y + vert * 18 * dt));
+        return [roamState.x, roamState.y, roamState.z];
+      },
+      getRoamPosition() {
+        return [roamState.x, roamState.y, roamState.z];
+      },
+      setLabelsVisible(visible) {
+        currentLabelsVisible = Boolean(visible);
+      },
+      getLoadingState,
       setCameraConfig(patch = {}) {
         if (Number.isFinite(patch.fovDeg)) cameraConfig.fovDeg = Math.max(75, Math.min(140, patch.fovDeg));
         if (Number.isFinite(patch.tiltDeg)) cameraConfig.tiltDeg = Math.max(0, Math.min(55, patch.tiltDeg));
@@ -275,6 +366,8 @@ export function createWorld({
 
   const camera = new THREE.PerspectiveCamera(cameraConfig.fovDeg, initW / initH, 0.05, 1600);
   const cameraRig = createCameraRig(camera);
+  cameraRig.setBounds(getActiveBounds());
+  cameraRig.setSpawnAnchor(getSpawnPose());
   cameraRig.setMode(cameraMode);
   cameraRig.setConfig(cameraConfig);
 
@@ -284,12 +377,15 @@ export function createWorld({
 
   let activeBuilder = null;
   let activeMapObjects = [];
+  let activeMountToken = 0;
 
   function unmountActiveMap() {
+    activeMountToken += 1;
     if (activeBuilder) {
       activeBuilder.dispose();
       activeBuilder = null;
     }
+    scene.environment = null;
     // Remove any children added directly by builders (e.g. AeroPark lights & sky)
     for (let i = 0; i < activeMapObjects.length; i++) {
       const obj = activeMapObjects[i];
@@ -300,28 +396,47 @@ export function createWorld({
 
   function mountMap(targetMapId) {
     unmountActiveMap();
+    const mountToken = activeMountToken;
+    cameraRig.setBounds(targetMapId === 'fcu' ? FCU_BOUNDS : ARENA_BOUNDS);
     const before = new Set(scene.children);
     if (targetMapId === 'aeropark') {
       scene.background = new THREE.Color('#c8dce9');
       scene.fog = new THREE.Fog('#dfe4df', 72, 235);
       activeBuilder = buildArenaScene(scene);
+      emitLoadState({ loading: false, progress: 1, ready: true, error: null, source: 'procedural' });
     } else {
       scene.background = new THREE.Color('#d2e2ed');
       scene.fog = new THREE.Fog('#dbe6ed', 260, 960);
-      activeBuilder = buildFcuScene(scene);
+      activeBuilder = buildFcuScene(scene, {
+        renderer,
+        labelsVisible: currentLabelsVisible,
+        onLoadStateChange: (nextState) => {
+          if (mountToken !== activeMountToken) return;
+          emitLoadState(nextState);
+        },
+      });
+      if (activeBuilder && typeof activeBuilder.getLoadState === 'function') {
+        emitLoadState(activeBuilder.getLoadState());
+      }
     }
     activeMapObjects = scene.children.filter((ch) => !before.has(ch));
     activeBuilder.applyQuality(currentQuality);
   }
 
   function resetVisualPose() {
-    const poseState = makePoseState(getSpawnPose());
+    const spawnPose = getSpawnPose();
+    cameraRig.setSpawnAnchor(spawnPose);
+    const poseState = makePoseState(spawnPose);
     drone.update(poseState, 0);
     cameraRig.update(poseState, 0.016);
-    drone.group.visible = cameraMode !== 'fpv';
-    if (activeBuilder && currentMapId === 'aeropark') {
-      const race = gateTracker.getRaceState();
-      activeBuilder.setActiveGate(race.currentGateIndex, race.active, elapsedSec);
+    drone.group.visible = cameraRig.getMode() !== 'fpv';
+    if (activeBuilder) {
+      const focusPos = cameraRig.getMode() === 'roam' ? cameraRig.getRoamPosition() : poseState.position;
+      activeBuilder.updateFocusPosition?.(focusPos);
+      if (currentMapId === 'aeropark') {
+        const race = gateTracker.getRaceState();
+        activeBuilder.setActiveGate(race.currentGateIndex, race.active, elapsedSec);
+      }
     }
     if (!contextLost) renderer.render(scene, camera);
   }
@@ -363,6 +478,19 @@ export function createWorld({
     return cameraRig.getMode();
   }
 
+  function nudgeRoam(input, dtSec = 0.016) {
+    return cameraRig.nudgeRoam(input, dtSec);
+  }
+
+  function getRoamPosition() {
+    return cameraRig.getRoamPosition();
+  }
+
+  function setLabelsVisible(visible) {
+    currentLabelsVisible = Boolean(visible);
+    activeBuilder?.setLabelsVisible?.(currentLabelsVisible);
+  }
+
   function setCameraConfig(patch = {}) {
     cameraConfig = cameraRig.setConfig(patch);
     drone.setCameraTilt(cameraConfig.tiltDeg);
@@ -388,9 +516,12 @@ export function createWorld({
 
     drone.update(physicsState, dt);
     cameraRig.update(physicsState, dt);
-    drone.group.visible = cameraRig.getMode() !== 'fpv';
+    const activeCamMode = cameraRig.getMode();
+    drone.group.visible = activeCamMode !== 'fpv';
 
     if (activeBuilder) {
+      const focusPos = activeCamMode === 'roam' ? cameraRig.getRoamPosition() : physicsState?.position;
+      activeBuilder.updateFocusPosition?.(focusPos);
       if (currentMapId === 'aeropark') {
         const race = gateTracker.getRaceState();
         activeBuilder.setActiveGate(race.currentGateIndex, race.active, elapsedSec);
@@ -435,6 +566,10 @@ export function createWorld({
     getRaceState,
     setCameraMode,
     getCameraMode,
+    nudgeRoam,
+    getRoamPosition,
+    setLabelsVisible,
+    getLoadingState,
     setCameraConfig,
     getCameraConfig,
     setQuality,

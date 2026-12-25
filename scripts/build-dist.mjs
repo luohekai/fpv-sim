@@ -6,7 +6,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
-const REQUIRED_COPY_ENTRIES = ['index.html', 'styles', 'src', 'vendor'];
+const REQUIRED_COPY_ENTRIES = ['index.html', 'styles', 'src', 'vendor', 'assets'];
 
 const REGEX_PREV_KEYWORDS = new Set([
   'return',

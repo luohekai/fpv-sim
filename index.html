@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="zh-Hant-TW">
+<html lang="zh-Hant-TW" data-font-scale="medium">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>ApexLine FPV — 精準穿越機飛行模擬器</title>
   <meta name="description" content="Web-based precision 5-inch 6S FPV quadcopter flight simulator with 1000 Hz physics, Actual and Betaflight rates, RadioMaster Pocket / EdgeTX USB HID, WebHID, Web Serial CRSF/SBUS, and bilingual zh-TW/EN interface.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='5' fill='%2311151b'/%3E%3Ccircle cx='6' cy='6' r='3' stroke='%23f5a623' stroke-width='1.8'/%3E%3Ccircle cx='18' cy='6' r='3' stroke='%23f5a623' stroke-width='1.8'/%3E%3Ccircle cx='6' cy='18' r='3' stroke='%23cbd5e1' stroke-width='1.8'/%3E%3Ccircle cx='18' cy='18' r='3' stroke='%23cbd5e1' stroke-width='1.8'/%3E%3Cpath d='M8 8l8 8M16 8l-8 8' stroke='%23e2e8f0' stroke-width='1.8' stroke-linecap='round'/%3E%3Crect x='10' y='9' width='4' height='6' rx='1' fill='%23f5a623'/%3E%3C/svg%3E">
@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="./styles/components.css">
   <link rel="stylesheet" href="./styles/osd.css">
   <script type="importmap">
-    { "imports": { "three": "./vendor/three.module.min.js" } }
+    { "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
   </script>
 </head>
 <body>
@@ -61,6 +61,11 @@
           <button id="btn-controller-pill" type="button" class="controller-pill" data-i18n-aria="btnConnectRadio">
             <span id="controller-pill-dot" class="status-dot"></span>
             <span id="controller-pill-text" class="controller-pill-text" data-i18n="ctrlDisconnected">鍵盤 / 虛擬搖桿</span>
+          </button>
+
+          <button id="btn-font-scale" type="button" class="font-scale-btn" data-i18n-aria="fontScaleAria" aria-label="Cycle font size">
+            <span class="font-scale-glyph" aria-hidden="true">A+</span>
+            <span id="font-scale-label">適中</span>
           </button>
 
           <button id="btn-lang-toggle" type="button" class="lang-toggle" aria-label="Switch language">
@@ -141,11 +146,20 @@
           <span class="keyhint-item"><kbd>C</kbd> <span data-i18n="hintCam">視角</span></span>
           <span class="keyhint-item"><kbd>Esc</kbd> <span data-i18n="hintMenu">選單</span></span>
         </div>
-        <div class="best-lap-footer">
-          <span data-i18n="bestLapLabel">最佳單圈</span>:
-          <span id="hangar-best-lap">--.-- s</span>
+        <div class="hangar-footer-right">
+          <span id="fcu-attribution" class="fcu-attribution" data-i18n="footerFcuAttribution">© OpenStreetMap (ODbL 1.0) · NLSC OGDL · Blender 1:1</span>
+          <div class="best-lap-footer">
+            <span data-i18n="bestLapLabel">最佳單圈</span>:
+            <span id="hangar-best-lap">--.-- s</span>
+          </div>
         </div>
       </footer>
+    </div>
+
+    <!-- Subtle non-blocking 3D GLB campus loading chip -->
+    <div id="model-loading-pill" class="loading-pill loading-pill--floating" role="status" aria-live="polite" hidden>
+      <span class="loading-pill-spinner" aria-hidden="true"></span>
+      <span id="model-loading-text" data-i18n="loadingCampusModel">載入 3D 校園模型…</span>
     </div>
 
     <!-- Active Flight Betaflight-style OSD -->
