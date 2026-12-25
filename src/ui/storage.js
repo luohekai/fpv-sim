@@ -12,7 +12,18 @@ export const STORAGE_KEYS = {
   audio: 'audio',
   osd: 'osd',
   bestLapTimeSec: 'bestLapTimeSec',
+  mapId: 'mapId',
+  spawnId: 'spawnId',
+  sessionMode: 'sessionMode',
 };
+
+export const MAP_IDS = ['fcu', 'aeropark'];
+export const DEFAULT_MAP_ID = 'fcu';
+export const DEFAULT_SPAWN_ID = 'track';
+
+function normalizeMapId(id) {
+  return MAP_IDS.includes(id) ? id : DEFAULT_MAP_ID;
+}
 
 function getSafeStorage() {
   try {
@@ -75,5 +86,11 @@ export function loadAllPrefs() {
       virtualSticks: 'auto', // 'auto' | 'on' | 'off'
     }),
     bestLapTimeSec: loadItem(STORAGE_KEYS.bestLapTimeSec, null),
+    mapId: normalizeMapId(loadItem(STORAGE_KEYS.mapId, DEFAULT_MAP_ID)),
+    spawnId: (() => {
+      const id = loadItem(STORAGE_KEYS.spawnId, DEFAULT_SPAWN_ID);
+      return typeof id === 'string' && id ? id : DEFAULT_SPAWN_ID;
+    })(),
+    sessionMode: loadItem(STORAGE_KEYS.sessionMode, 'free') === 'trial' ? 'trial' : 'free',
   };
 }

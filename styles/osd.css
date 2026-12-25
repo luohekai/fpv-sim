@@ -512,3 +512,54 @@
     display: none;
   }
 }
+
+/* Nearest FCU campus landmark (free-flight map only) */
+.osd-landmark {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(46vw, 320px);
+  padding-top: 3px;
+  margin-top: 1px;
+  border-top: 1px solid hsla(0, 0%, 100%, 0.10);
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.osd-landmark[hidden] {
+  display: none;
+}
+
+.osd-landmark-tag {
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: hsla(38, 92%, 64%, 0.92);
+}
+
+.osd-landmark-tag::after {
+  content: '·';
+  margin-left: 6px;
+  color: hsla(0, 0%, 100%, 0.42);
+}
+
+.osd-landmark-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  opacity: 0.92;
+}
+
+.osd-landmark-dist {
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+@media (max-width: 720px) {
+  .osd-landmark {
+    max-width: 52vw;
+    font-size: 0.62rem;
+  }
+}

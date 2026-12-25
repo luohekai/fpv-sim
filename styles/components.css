@@ -721,6 +721,380 @@ kbd {
   color: var(--ink-secondary);
 }
 
+/* Calibration Wizard — 2-column RadioMaster Pocket tracker layout */
+.modal-panel--cal {
+  width: min(1080px, 100%);
+}
+
+.cal-layout {
+  display: grid;
+  grid-template-columns: minmax(340px, 440px) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.cal-pocket-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.cal-pocket-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.cal-pocket-target {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--accent-amber-soft);
+  border: 1px solid hsla(38, 92%, 56%, 0.34);
+  color: var(--accent-amber);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.cal-pocket {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.cal-pocket-caption {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.cal-main-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+/* RadioMaster Pocket (ELRS) inline SVG */
+.pocket-svg {
+  display: block;
+  width: 100%;
+  max-width: 440px;
+  height: auto;
+  overflow: visible;
+  user-select: none;
+}
+
+.pk-antenna-part {
+  fill: hsl(220, 8%, 16%);
+  stroke: hsl(220, 10%, 30%);
+  stroke-width: 1;
+}
+
+.pk-antenna-hinge {
+  fill: hsl(220, 8%, 19%);
+  stroke: hsl(220, 10%, 34%);
+  stroke-width: 1.2;
+}
+
+.pk-shell {
+  stroke: hsla(216, 20%, 82%, 0.22);
+  stroke-width: 1.4;
+}
+
+.pk-shell-line {
+  fill: none;
+  stroke: hsla(216, 20%, 82%, 0.08);
+  stroke-width: 1;
+}
+
+.pk-usb {
+  fill: hsl(220, 14%, 7%);
+  stroke: hsla(216, 18%, 74%, 0.35);
+  stroke-width: 0.9;
+}
+
+.pk-pot-body {
+  fill: hsl(220, 8%, 22%);
+  stroke: hsla(216, 18%, 78%, 0.26);
+  stroke-width: 1.1;
+}
+
+.pk-pot-ind {
+  stroke: var(--accent-amber);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.pk-sw-collar {
+  fill: hsl(220, 8%, 24%);
+  stroke: hsla(216, 18%, 76%, 0.22);
+  stroke-width: 1;
+}
+
+.pk-sw-lever {
+  stroke: hsl(214, 10%, 66%);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+}
+
+.pk-sw-tip {
+  fill: hsl(214, 14%, 78%);
+  stroke: hsl(220, 12%, 22%);
+  stroke-width: 0.9;
+}
+
+.pk-sw-cap {
+  fill: hsl(220, 7%, 36%);
+  stroke: hsla(216, 18%, 82%, 0.3);
+  stroke-width: 1;
+}
+
+.pk-switch.is-active .pk-sw-tip,
+.pk-switch.is-active .pk-sw-cap {
+  fill: var(--accent-amber);
+  stroke: hsl(36, 70%, 34%);
+}
+
+.pk-led {
+  fill: hsl(220, 12%, 11%);
+  stroke: hsla(216, 16%, 72%, 0.22);
+  stroke-width: 0.7;
+  transition: fill var(--dur-fast) var(--ease-out), stroke var(--dur-fast) var(--ease-out);
+}
+
+.pk-led.is-on {
+  fill: var(--accent-emerald);
+  stroke: hsla(152, 68%, 62%, 0.55);
+}
+
+.pk-gimbal-housing {
+  fill: hsl(220, 12%, 10%);
+  stroke: hsla(216, 18%, 80%, 0.14);
+  stroke-width: 1.2;
+}
+
+.pk-gimbal-well {
+  fill: hsl(220, 14%, 7%);
+  stroke: hsla(216, 16%, 72%, 0.12);
+  stroke-width: 1;
+}
+
+.pk-gimbal-cross {
+  fill: none;
+  stroke: hsla(216, 18%, 78%, 0.14);
+  stroke-width: 0.8;
+}
+
+.pk-gimbal-gate {
+  fill: none;
+  stroke: hsla(216, 18%, 78%, 0.12);
+  stroke-width: 0.9;
+  stroke-dasharray: 2 2;
+}
+
+.pk-gimbal-boot {
+  fill: hsl(220, 10%, 14%);
+  stroke: hsla(216, 16%, 72%, 0.16);
+  stroke-width: 0.9;
+}
+
+.pk-stick-shaft {
+  fill: hsl(214, 10%, 60%);
+  stroke: hsl(220, 14%, 14%);
+  stroke-width: 0.6;
+}
+
+.pk-knob-shadow {
+  fill: hsla(220, 40%, 3%, 0.45);
+}
+
+.pk-knob {
+  stroke: hsla(216, 20%, 84%, 0.28);
+  stroke-width: 1.1;
+}
+
+.pk-knob-cap {
+  fill: hsl(220, 9%, 18%);
+  stroke: hsla(216, 18%, 80%, 0.22);
+  stroke-width: 0.9;
+}
+
+.pk-trim-body {
+  fill: hsl(220, 10%, 11%);
+  stroke: hsla(216, 16%, 78%, 0.18);
+  stroke-width: 0.9;
+}
+
+.pk-trim-mark {
+  fill: none;
+  stroke: hsla(216, 16%, 76%, 0.42);
+  stroke-width: 1;
+}
+
+.pk-power-body {
+  fill: hsl(220, 9%, 15%);
+  stroke: hsla(216, 18%, 80%, 0.26);
+  stroke-width: 1.2;
+}
+
+.pk-power-icon {
+  fill: none;
+  stroke: hsl(214, 16%, 76%);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+}
+
+.pk-btn-body {
+  fill: hsl(220, 9%, 15%);
+  stroke: hsla(216, 18%, 80%, 0.2);
+  stroke-width: 1;
+}
+
+.pk-wheel-body {
+  fill: hsl(220, 10%, 13%);
+  stroke: hsla(216, 18%, 80%, 0.24);
+  stroke-width: 1.2;
+}
+
+.pk-wheel-knurl {
+  fill: none;
+  stroke: hsla(216, 16%, 72%, 0.34);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+}
+
+.pk-brand {
+  fill: hsl(214, 18%, 74%);
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+}
+
+.pk-label {
+  fill: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 7.2px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.pk-label--xs {
+  font-size: 6px;
+  fill: var(--ink-muted);
+}
+
+.pk-label--btn {
+  font-size: 5.8px;
+  fill: var(--ink-secondary);
+}
+
+/* 128x64 monochrome backlit LCD */
+.pk-lcd-bezel {
+  fill: hsl(220, 14%, 8%);
+  stroke: hsla(216, 18%, 82%, 0.16);
+  stroke-width: 1.2;
+}
+
+.pk-lcd {
+  fill: hsl(168, 12%, 72%);
+  stroke: hsla(220, 20%, 12%, 0.45);
+  stroke-width: 0.8;
+}
+
+.pk-lcd-head {
+  fill: hsl(214, 18%, 16%);
+}
+
+.pk-lcd-text {
+  fill: hsl(214, 20%, 14%);
+  font-family: var(--font-mono);
+  font-size: 7.4px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pk-lcd-text--inv {
+  fill: hsl(168, 14%, 82%);
+  font-size: 6.8px;
+  letter-spacing: 0.06em;
+}
+
+.pk-lcd-text--tag {
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+.pk-lcd-track {
+  fill: hsla(214, 20%, 16%, 0.14);
+  stroke: hsla(214, 20%, 16%, 0.42);
+  stroke-width: 0.6;
+}
+
+.pk-lcd-center {
+  stroke: hsla(214, 20%, 16%, 0.62);
+  stroke-width: 0.8;
+}
+
+.pk-lcd-bar {
+  fill: hsl(214, 22%, 14%);
+}
+
+/* Step target highlight (crisp amber ring + directional arrow, no neon glow) */
+.pk-hl {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-mid) var(--ease-out);
+}
+
+.pk-hl.is-on {
+  opacity: 1;
+}
+
+.pk-hl-ring {
+  fill: none;
+  stroke: var(--accent-amber);
+  stroke-width: 2;
+  stroke-dasharray: 5 3;
+}
+
+.pk-hl-arrow {
+  fill: none;
+  stroke: var(--accent-amber);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.pk-hl-arrowhead {
+  fill: var(--accent-amber);
+}
+
+@media (max-width: 860px) {
+  .cal-layout {
+    grid-template-columns: 1fr;
+    gap: var(--space-4);
+  }
+
+  .cal-pocket-col {
+    padding: var(--space-3);
+  }
+
+  .pocket-svg {
+    max-width: 360px;
+  }
+}
+
 /* Progress meter (failsafe & calibration) */
 .meter-track {
   width: 100%;

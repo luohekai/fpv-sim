@@ -523,8 +523,17 @@ function clamp(v, lo, hi) {
 /**
  * Creates a fast collision resolver function bound to the shared track shapes.
  */
-export function createCollisionResolver({ crashDamage = false, droneRadius = DRONE_RADIUS, shapes = null, onImpact = null } = {}) {
+export function createCollisionResolver({
+  crashDamage = false,
+  droneRadius = DRONE_RADIUS,
+  shapes = null,
+  bounds = ARENA_BOUNDS,
+  spawnPose = SPAWN_POSE,
+  onImpact = null,
+} = {}) {
   const activeShapes = shapes || buildCollisionShapes();
+  const activeBounds = bounds || ARENA_BOUNDS;
+  const fallbackPos = spawnPose?.position || SPAWN_POSE.position;
   const contact = { nx: 0, ny: 0, nz: 0, depth: 0, restitution: 0.25, friction: 0.2 };
   const wrapper = { pos: null, vel: null, angVel: null, raw: null };
 
@@ -541,9 +550,9 @@ export function createCollisionResolver({ crashDamage = false, droneRadius = DRO
 
     // Guard against upstream NaN propagation
     if (!Number.isFinite(pos[0]) || !Number.isFinite(pos[1]) || !Number.isFinite(pos[2])) {
-      pos[0] = SPAWN_POSE.position[0];
-      pos[1] = SPAWN_POSE.position[1];
-      pos[2] = SPAWN_POSE.position[2];
+      pos[0] = fallbackPos[0];
+      pos[1] = fallbackPos[1];
+      pos[2] = fallbackPos[2];
       vel[0] = 0; vel[1] = 0; vel[2] = 0;
       return;
     }
@@ -560,33 +569,33 @@ export function createCollisionResolver({ crashDamage = false, droneRadius = DRO
       }
 
       // Arena perimeter bounds & ceiling
-      if (pos[0] < -ARENA_BOUNDS.halfX + droneRadius) {
+      if (pos[0] < -activeBounds.halfX + droneRadius) {
         contact.nx = 1; contact.ny = 0; contact.nz = 0;
-        contact.depth = -ARENA_BOUNDS.halfX + droneRadius - pos[0];
+        contact.depth = -activeBounds.halfX + droneRadius - pos[0];
         contact.restitution = 0.4; contact.friction = 0.15;
         applyContactResponse(wrapper, contact, crashDamage, iter === 0 ? onImpact : null);
-      } else if (pos[0] > ARENA_BOUNDS.halfX - droneRadius) {
+      } else if (pos[0] > activeBounds.halfX - droneRadius) {
         contact.nx = -1; contact.ny = 0; contact.nz = 0;
-        contact.depth = pos[0] - (ARENA_BOUNDS.halfX - droneRadius);
+        contact.depth = pos[0] - (activeBounds.halfX - droneRadius);
         contact.restitution = 0.4; contact.friction = 0.15;
         applyContactResponse(wrapper, contact, crashDamage, iter === 0 ? onImpact : null);
       }
 
-      if (pos[2] < -ARENA_BOUNDS.halfZ + droneRadius) {
+      if (pos[2] < -activeBounds.halfZ + droneRadius) {
         contact.nx = 0; contact.ny = 0; contact.nz = 1;
-        contact.depth = -ARENA_BOUNDS.halfZ + droneRadius - pos[2];
+        contact.depth = -activeBounds.halfZ + droneRadius - pos[2];
         contact.restitution = 0.4; contact.friction = 0.15;
         applyContactResponse(wrapper, contact, crashDamage, iter === 0 ? onImpact : null);
-      } else if (pos[2] > ARENA_BOUNDS.halfZ - droneRadius) {
+      } else if (pos[2] > activeBounds.halfZ - droneRadius) {
         contact.nx = 0; contact.ny = 0; contact.nz = -1;
-        contact.depth = pos[2] - (ARENA_BOUNDS.halfZ - droneRadius);
+        contact.depth = pos[2] - (activeBounds.halfZ - droneRadius);
         contact.restitution = 0.4; contact.friction = 0.15;
         applyContactResponse(wrapper, contact, crashDamage, iter === 0 ? onImpact : null);
       }
 
-      if (pos[1] > ARENA_BOUNDS.ceilY - droneRadius) {
+      if (pos[1] > activeBounds.ceilY - droneRadius) {
         contact.nx = 0; contact.ny = -1; contact.nz = 0;
-        contact.depth = pos[1] - (ARENA_BOUNDS.ceilY - droneRadius);
+        contact.depth = pos[1] - (activeBounds.ceilY - droneRadius);
         contact.restitution = 0.2; contact.friction = 0.05;
         applyContactResponse(wrapper, contact, false, null);
       }

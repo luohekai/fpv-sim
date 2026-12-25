@@ -1,12 +1,18 @@
 // Betaflight-style FPV OSD + Draggable Virtual Dual Gimbals
 
-import { t, applyTranslations } from '../i18n/i18n.js';
+import { t, getLocale, applyTranslations } from '../i18n/i18n.js';
 
 function formatTimer(sec) {
   const safe = Math.max(0, Number(sec) || 0);
   const mins = Math.floor(safe / 60);
   const rem = safe - mins * 60;
   return `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+}
+
+function formatDistance(m) {
+  const d = Math.max(0, Number(m) || 0);
+  if (d >= 1000) return `${(d / 1000).toFixed(d >= 10000 ? 0 : 1)}km`;
+  return `${Math.round(d)}m`;
 }
 
 function formatLap(sec) {
@@ -60,6 +66,11 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
             <div id="osd-race-time" class="osd-race-time">00:00.0</div>
           </div>
           <div id="osd-free-timer" class="osd-value">00:00.0</div>
+          <div id="osd-landmark" class="osd-landmark" hidden>
+            <span class="osd-landmark-tag" data-i18n="osdLandmarkTag">FCU</span>
+            <span id="osd-landmark-name" class="osd-landmark-name"></span>
+            <span id="osd-landmark-dist" class="osd-landmark-dist"></span>
+          </div>
         </div>
 
         <div class="osd-top-right">
@@ -155,6 +166,9 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
     els.gate = osdRoot.querySelector('#osd-gate');
     els.raceTime = osdRoot.querySelector('#osd-race-time');
     els.freeTimer = osdRoot.querySelector('#osd-free-timer');
+    els.landmark = osdRoot.querySelector('#osd-landmark');
+    els.landmarkName = osdRoot.querySelector('#osd-landmark-name');
+    els.landmarkDist = osdRoot.querySelector('#osd-landmark-dist');
     els.batteryRow = osdRoot.querySelector('#osd-battery-row');
     els.voltage = osdRoot.querySelector('#osd-voltage');
     els.cell = osdRoot.querySelector('#osd-cell');
@@ -276,8 +290,34 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
     gateFlashUntilMs = nowMs + 1600;
   }
 
-  function update({ simState, controlFrame, diagnostics, raceState, cameraMode, bestLapTimeSec, nowMs }) {
+  // Nearest FCU landmark readout (campus map only; hidden on AeroPark)
+  let lastLandmarkKey = '';
+  function updateLandmark(mapId, landmark) {
+    if (!els.landmark) return;
+    const show = mapId === 'fcu' && landmark && Number.isFinite(landmark.distM);
+    if (!show) {
+      if (!els.landmark.hidden) els.landmark.hidden = true;
+      lastLandmarkKey = '';
+      return;
+    }
+    const isEn = getLocale() === 'en';
+    const name = isEn ? (landmark.en || landmark.zh || landmark.id) : (landmark.zh || landmark.en || landmark.id);
+    const alt = isEn ? (landmark.zh || '') : (landmark.en || '');
+    const dist = formatDistance(landmark.distM);
+    const key = `${name}|${dist}`;
+    if (key !== lastLandmarkKey) {
+      lastLandmarkKey = key;
+      els.landmarkName.textContent = name;
+      els.landmarkDist.textContent = dist;
+      els.landmark.title = alt ? `${name} · ${alt}` : name;
+    }
+    els.landmark.hidden = false;
+  }
+
+  function update({ simState, controlFrame, diagnostics, raceState, cameraMode, bestLapTimeSec, nowMs, mapId, landmark }) {
     if (!visible) return;
+
+    updateLandmark(mapId, landmark);
 
     const modeKey = controlFrame.flightMode || simState.flightMode || 'acro';
     els.mode.textContent = modeKey.toUpperCase();
@@ -402,6 +442,7 @@ export function createOsdRenderer({ osdRoot, virtualGimbalsRoot, hub, initialOsd
   }
 
   function refreshLocale() {
+    lastLandmarkKey = '';
     applyTranslations(osdRoot);
     applyTranslations(virtualGimbalsRoot);
   }

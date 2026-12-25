@@ -9,7 +9,15 @@ import { createInputHub } from './input/inputHub.js';
 import { createWorld } from './world/sceneManager.js';
 import { createFpvAudio } from './world/audioSynth.js';
 import { t, getLocale, setLocale, toggleLocale, applyTranslations } from './i18n/i18n.js';
-import { STORAGE_KEYS, loadAllPrefs, saveItem, removeItem } from './ui/storage.js';
+import {
+  STORAGE_KEYS,
+  MAP_IDS,
+  DEFAULT_MAP_ID,
+  DEFAULT_SPAWN_ID,
+  loadAllPrefs,
+  saveItem,
+  removeItem,
+} from './ui/storage.js';
 import { createConnectionModal } from './ui/connectionModal.js';
 import { createCalibrationWizard } from './ui/calibrationWizard.js';
 import { createRatesStudio } from './ui/ratesCanvas.js';
@@ -18,6 +26,16 @@ import { createOsdRenderer } from './ui/osdRenderer.js';
 
 const CAMERA_MODES = ['fpv', 'chase', 'los'];
 const FLIGHT_MODES = ['acro', 'angle', 'horizon'];
+
+// Fallback FCU spawn metadata (used only if the world module doesn't expose getSpawnPoints yet)
+const FALLBACK_FCU_SPAWNS = [
+  { id: 'track', zh: '綜合運動場', en: 'Athletics Field' },
+  { id: 'maingate', zh: '正門・榕榕大道', en: 'Main Gate · Banyan Ave' },
+  { id: 'virtuosi', zh: '水湳・共善樓', en: 'Shuinan · Virtuosi Hall' },
+  { id: 'aero', zh: '科航館・圖書館', en: 'Aerospace Bldg · Library' },
+];
+
+const LANDMARK_POLL_MS = 250;
 
 function cloneJson(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -74,7 +92,12 @@ function bootstrap() {
 
   // Runtime state
   let view = 'hangar'; // 'hangar' | 'flight'
-  let sessionMode = 'free'; // 'free' | 'trial'
+  let mapId = MAP_IDS.includes(prefs.mapId) ? prefs.mapId : DEFAULT_MAP_ID; // 'fcu' | 'aeropark'
+  let spawnId = prefs.spawnId || DEFAULT_SPAWN_ID;
+  // Time trial only exists on AeroPark; FCU campus is free flight only
+  let sessionMode = mapId === 'aeropark' && prefs.sessionMode === 'trial' ? 'trial' : 'free'; // 'free' | 'trial'
+  let lastLandmarkPollMs = 0;
+  let currentLandmark = null;
   let paused = false;
   let failsafeActive = false;
   let crashDamage = Boolean(prefs.crashDamage);
@@ -99,8 +122,29 @@ function bootstrap() {
   };
 
   // Initialize core subsystems
-  const world = createWorld({ container: viewportStage, quality: prefs.quality || 'high' });
+  const world = createWorld({ container: viewportStage, quality: prefs.quality || 'high', mapId, spawnId });
   world.setCameraConfig(initialCameraConfig);
+  if (typeof world.getMap === 'function') {
+    const actual = world.getMap();
+    if (MAP_IDS.includes(actual) && actual !== mapId) {
+      if (typeof world.setMap === 'function') world.setMap(mapId, mapId === 'fcu' ? spawnId : undefined);
+    }
+  }
+  if (mapId === 'fcu' && typeof world.setSpawnPoint === 'function') {
+    const known = getFcuSpawnPoints().some((sp) => sp.id === spawnId);
+    if (!known) spawnId = getFcuSpawnPoints()[0]?.id || DEFAULT_SPAWN_ID;
+    try { world.setSpawnPoint(spawnId); } catch { /* unknown spawn id */ }
+  }
+
+  function getFcuSpawnPoints() {
+    if (typeof world?.getSpawnPoints === 'function' && mapId === 'fcu') {
+      try {
+        const pts = world.getSpawnPoints();
+        if (Array.isArray(pts) && pts.length) return pts;
+      } catch { /* fall through to static list */ }
+    }
+    return FALLBACK_FCU_SPAWNS;
+  }
 
   if (!world.webglSupported) {
     webglFallback.hidden = false;
@@ -312,6 +356,149 @@ function bootstrap() {
     if (announce) showToast(t('toastResetDone'), 'ok');
   }
 
+  // Map & spawn selection (hangar + pause menu)
+  function spawnLabel(sp) {
+    if (!sp) return '';
+    return getLocale() === 'en' ? (sp.en || sp.zh || sp.id) : (sp.zh || sp.en || sp.id);
+  }
+
+  function spawnAltLabel(sp) {
+    if (!sp) return '';
+    return getLocale() === 'en' ? (sp.zh || '') : (sp.en || '');
+  }
+
+  function renderSpawnPills(container) {
+    if (!container) return;
+    container.textContent = '';
+    if (mapId !== 'fcu') return;
+    for (const sp of getFcuSpawnPoints()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'spawn-pill';
+      btn.dataset.spawnId = sp.id;
+      btn.setAttribute('role', 'radio');
+      const active = sp.id === spawnId;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      const alt = spawnAltLabel(sp);
+      if (alt) btn.title = alt;
+      const dot = document.createElement('span');
+      dot.className = 'spawn-pill-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = spawnLabel(sp);
+      btn.append(dot, label);
+      container.appendChild(btn);
+    }
+  }
+
+  function syncMapUi() {
+    const isFcu = mapId === 'fcu';
+    for (const id of ['btn-map-fcu', 'btn-map-aeropark', 'btn-pause-map-fcu', 'btn-pause-map-aeropark']) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      const active = el.dataset.mapId === mapId;
+      el.classList.toggle('is-active', active);
+      el.setAttribute('aria-checked', active ? 'true' : 'false');
+    }
+    const spawnBlock = document.getElementById('hangar-spawn-block');
+    const sessionBlock = document.getElementById('hangar-session-block');
+    if (spawnBlock) spawnBlock.hidden = !isFcu;
+    if (sessionBlock) sessionBlock.hidden = isFcu;
+    const pausePills = document.getElementById('pause-spawn-pills');
+    if (pausePills) pausePills.hidden = !isFcu;
+    renderSpawnPills(document.getElementById('hangar-spawn-pills'));
+    renderSpawnPills(pausePills);
+    document.getElementById('btn-mode-free')?.classList.toggle('is-active', sessionMode === 'free');
+    document.getElementById('btn-mode-trial')?.classList.toggle('is-active', sessionMode === 'trial');
+    appRoot.setAttribute('data-map', mapId);
+  }
+
+  function setSessionMode(next) {
+    sessionMode = next === 'trial' ? 'trial' : 'free';
+    // Time trial is AeroPark-only: choosing it forces the AeroPark map
+    if (sessionMode === 'trial' && mapId !== 'aeropark') {
+      applyMap('aeropark');
+    }
+    saveItem(STORAGE_KEYS.sessionMode, sessionMode);
+    syncMapUi();
+  }
+
+  function applyMap(nextMap, { announce = false } = {}) {
+    if (!MAP_IDS.includes(nextMap)) return;
+    const changed = nextMap !== mapId;
+    mapId = nextMap;
+    if (mapId === 'fcu') {
+      sessionMode = 'free';
+      world.stopTimeTrial?.();
+    }
+    if (typeof world.setMap === 'function') {
+      try {
+        world.setMap(mapId, mapId === 'fcu' ? spawnId : undefined);
+      } catch (err) {
+        console.warn('[map] setMap failed', err);
+      }
+    }
+    if (mapId === 'fcu') {
+      const pts = getFcuSpawnPoints();
+      if (!pts.some((sp) => sp.id === spawnId)) spawnId = pts[0]?.id || DEFAULT_SPAWN_ID;
+      if (typeof world.setSpawnPoint === 'function') {
+        try { world.setSpawnPoint(spawnId); } catch { /* ignore unknown id */ }
+      }
+    }
+    // Map-specific collision geometry
+    collisionResolver = world.getCollisionResolver({ crashDamage });
+    currentLandmark = null;
+    lastLandmarkPollMs = 0;
+    saveItem(STORAGE_KEYS.mapId, mapId);
+    saveItem(STORAGE_KEYS.spawnId, spawnId);
+    saveItem(STORAGE_KEYS.sessionMode, sessionMode);
+    if (changed) {
+      if (view === 'flight') {
+        if (sessionMode === 'trial') world.startTimeTrial({ totalLaps: 3 });
+        else world.stopTimeTrial();
+      }
+      resetQuad({ announce: false });
+      if (announce) {
+        showToast(`${t('toastMapSwitched')}: ${mapId === 'fcu' ? t('mapFcu') : t('mapAeropark')}`, 'ok');
+      }
+    }
+    syncMapUi();
+  }
+
+  function selectSpawn(nextSpawnId, { announce = false } = {}) {
+    if (mapId !== 'fcu') return;
+    const sp = getFcuSpawnPoints().find((p) => p.id === nextSpawnId);
+    if (!sp) return;
+    spawnId = sp.id;
+    if (typeof world.setSpawnPoint === 'function') {
+      try { world.setSpawnPoint(spawnId); } catch { /* ignore */ }
+    }
+    saveItem(STORAGE_KEYS.spawnId, spawnId);
+    resetQuad({ announce: false });
+    currentLandmark = null;
+    lastLandmarkPollMs = 0;
+    if (announce) showToast(`${t('toastSpawnSet')}: ${spawnLabel(sp)}`, 'ok');
+    syncMapUi();
+  }
+
+  function pollLandmark(nowMs, position) {
+    if (mapId !== 'fcu' || typeof world.getNearestLandmark !== 'function') {
+      currentLandmark = null;
+      return null;
+    }
+    if (lastLandmarkPollMs === 0 || nowMs - lastLandmarkPollMs >= LANDMARK_POLL_MS) {
+      lastLandmarkPollMs = nowMs;
+      try {
+        const lm = world.getNearestLandmark(position);
+        currentLandmark = lm && Number.isFinite(lm.distM) ? lm : null;
+      } catch {
+        currentLandmark = null;
+      }
+    }
+    return currentLandmark;
+  }
+
   function cycleCamera() {
     const cur = world.getCameraMode();
     const next = CAMERA_MODES[(CAMERA_MODES.indexOf(cur) + 1) % CAMERA_MODES.length];
@@ -331,6 +518,7 @@ function bootstrap() {
 
   function enterFlight() {
     audio.unlock();
+    if (sessionMode === 'trial' && mapId !== 'aeropark') applyMap('aeropark');
     view = 'flight';
     paused = false;
     failsafeActive = false;
@@ -414,6 +602,7 @@ function bootstrap() {
     ratesStudio.refreshLocale();
     settingsPanel.refreshLocale();
     osd.refreshLocale();
+    syncMapUi();
     updateHangarMeta(lastDiag);
     updateBestLapUi();
   });
@@ -425,16 +614,29 @@ function bootstrap() {
   document.getElementById('btn-open-settings').addEventListener('click', () => settingsPanel.open());
   document.getElementById('btn-start-flight').addEventListener('click', enterFlight);
 
-  document.getElementById('btn-mode-free').addEventListener('click', () => {
-    sessionMode = 'free';
-    document.getElementById('btn-mode-free').classList.add('is-active');
-    document.getElementById('btn-mode-trial').classList.remove('is-active');
-  });
+  document.getElementById('btn-mode-free').addEventListener('click', () => setSessionMode('free'));
+  document.getElementById('btn-mode-trial').addEventListener('click', () => setSessionMode('trial'));
 
-  document.getElementById('btn-mode-trial').addEventListener('click', () => {
-    sessionMode = 'trial';
-    document.getElementById('btn-mode-trial').classList.add('is-active');
-    document.getElementById('btn-mode-free').classList.remove('is-active');
+  // Map picker (hangar cards + pause segmented)
+  for (const id of ['btn-map-fcu', 'btn-map-aeropark']) {
+    document.getElementById(id)?.addEventListener('click', (e) => {
+      applyMap(e.currentTarget.dataset.mapId);
+    });
+  }
+  for (const id of ['btn-pause-map-fcu', 'btn-pause-map-aeropark']) {
+    document.getElementById(id)?.addEventListener('click', (e) => {
+      applyMap(e.currentTarget.dataset.mapId, { announce: true });
+    });
+  }
+
+  // Spawn pills (delegated; pills are re-rendered on map / locale change)
+  document.getElementById('hangar-spawn-pills')?.addEventListener('click', (e) => {
+    const pill = e.target.closest?.('[data-spawn-id]');
+    if (pill) selectSpawn(pill.dataset.spawnId);
+  });
+  document.getElementById('pause-spawn-pills')?.addEventListener('click', (e) => {
+    const pill = e.target.closest?.('[data-spawn-id]');
+    if (pill) selectSpawn(pill.dataset.spawnId, { announce: true });
   });
 
   // HUD action bar bindings (prevent focus capture so Space always arms/disarms on first press)
@@ -529,6 +731,7 @@ function bootstrap() {
   updateLangToggleUi();
   updateBestLapUi();
   updateHangarMeta(null);
+  syncMapUi();
 
   // Main render & fixed-timestep physics orchestration loop
   function frame(nowMs) {
@@ -536,13 +739,13 @@ function bootstrap() {
     lastFrameMs = nowMs;
 
     const polled = hub.poll(nowMs);
-    const { controlFrame, rawAxes, diagnostics } = polled;
+    const { controlFrame, rawAxes, rawButtons, diagnostics } = polled;
     lastDiag = diagnostics;
 
     // Live UI feeds
     updateHangarMeta(diagnostics);
     connectionModal.update(diagnostics);
-    calibrationWizard.update({ rawAxes, controlFrame, diagnostics });
+    calibrationWizard.update({ rawAxes, rawButtons, controlFrame, diagnostics });
     ratesStudio.updateSticks(controlFrame);
 
     // Failsafe live throttle check
@@ -598,7 +801,7 @@ function bootstrap() {
       wasCrashed = Boolean(state.crashed);
 
       // Gate timing & lap completion
-      const gateRes = world.checkGateProgress(prevPos, state.position, state.simTimeSec);
+      const gateRes = world.checkGateProgress(prevPos, state.position, state.simTimeSec) || {};
       if (gateRes.lapJustCompleted) {
         const lapTime = gateRes.lastLapTimeSec;
         const isRecord = lapTime > 0 && (bestLapTimeSec === null || lapTime < bestLapTimeSec);
@@ -637,6 +840,8 @@ function bootstrap() {
         cameraMode: world.getCameraMode(),
         bestLapTimeSec,
         nowMs,
+        mapId,
+        landmark: pollLandmark(nowMs, state.position),
       });
     }
 

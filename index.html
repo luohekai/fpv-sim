@@ -90,6 +90,30 @@
           </div>
 
           <div class="hangar-mode-block">
+            <span class="spec-label" id="map-picker-label" data-i18n="mapLabel">飛行場景</span>
+            <div class="map-picker" role="radiogroup" aria-labelledby="map-picker-label">
+              <button id="btn-map-fcu" type="button" class="map-option is-active" role="radio" aria-checked="true" data-map-id="fcu">
+                <span class="map-option-head">
+                  <span class="map-option-title" data-i18n="mapFcuTitle">逢甲大學 1:1 校園</span>
+                  <span class="map-option-tag" data-i18n="mapFcuTag">自由模式</span>
+                </span>
+                <span class="map-option-meta" data-i18n="mapFcuMeta">臺中西屯 · 真實比例校園地景</span>
+              </button>
+              <button id="btn-map-aeropark" type="button" class="map-option" role="radio" aria-checked="false" data-map-id="aeropark">
+                <span class="map-option-head">
+                  <span class="map-option-title" data-i18n="mapAeroTitle">AeroPark 穿越賽道</span>
+                </span>
+                <span class="map-option-meta" data-i18n="mapAeroMeta">8 道競速門 · 可計時 3 圈</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="hangar-spawn-block" class="hangar-mode-block">
+            <span class="spec-label" id="spawn-picker-label" data-i18n="spawnLabel">起飛點</span>
+            <div id="hangar-spawn-pills" class="spawn-pills" role="radiogroup" aria-labelledby="spawn-picker-label"></div>
+          </div>
+
+          <div id="hangar-session-block" class="hangar-mode-block" hidden>
             <span class="spec-label" data-i18n="modeLabel">飛行模式</span>
             <div class="segmented" role="group" aria-label="Session Mode">
               <button id="btn-mode-free" type="button" class="seg-btn is-active" data-session-mode="free" data-i18n="modeFree">自由練習</button>
@@ -160,6 +184,17 @@
         <div>
           <h2 id="pause-title" class="modal-title" data-i18n="pauseTitle">飛行已暫停</h2>
           <p class="modal-subtitle" data-i18n="pauseSubtitle">目前物理模擬暫止，按 Esc 或點擊繼續即可回到空中。</p>
+        </div>
+        <div class="pause-map-section">
+          <div class="pause-map-head">
+            <span class="spec-label" id="pause-map-label" data-i18n="mapLabel">飛行場景</span>
+            <span class="pause-map-note" data-i18n="pauseMapNote">切換後將重置至起飛點</span>
+          </div>
+          <div class="segmented pause-map-seg" role="radiogroup" aria-labelledby="pause-map-label">
+            <button id="btn-pause-map-fcu" type="button" class="seg-btn is-active" role="radio" aria-checked="true" data-map-id="fcu" data-i18n="mapFcuShort">逢甲大學 1:1</button>
+            <button id="btn-pause-map-aeropark" type="button" class="seg-btn" role="radio" aria-checked="false" data-map-id="aeropark" data-i18n="mapAeroShort">AeroPark 賽道</button>
+          </div>
+          <div id="pause-spawn-pills" class="spawn-pills spawn-pills--compact" role="radiogroup" aria-labelledby="pause-map-label"></div>
         </div>
         <div class="pause-actions">
           <button id="btn-pause-resume" type="button" class="btn btn-primary" data-i18n="btnResume">繼續飛行</button>
