@@ -18,6 +18,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
   '.glb': 'model/gltf-binary',
+  '.gz': 'application/gzip',
   '.gltf': 'model/gltf+json',
   '.txt': 'text/plain; charset=utf-8',
 };

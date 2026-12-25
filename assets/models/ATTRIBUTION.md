@@ -47,24 +47,46 @@ Terms of Service §3.2.3 prohibits scraping, bulk downloading, or creating deriv
 3D models/assets from Map Content. All geometry in `fcu_campus.glb` is authored
 cleanly from scratch via `scripts/blender_build_fcu.py` using open reference data.
 
-## Hierarchy & Budgets (`fcu_campus.glb`)
+## Hierarchy, AO & Compression (`fcu_campus.glb` / `fcu_campus.glb.gz`)
 
-All six semantic layers are parented under `FCU_Campus_Root`:
+All six semantic layers are parented under `FCU_Campus_Root` (uniform scale
+`[952.0, 952.0, 952.0]` for `KHR_mesh_quantization`):
 
 | Node | Primitives (Materials) | Vertices | Triangles | Purpose |
 | --- | ---: | ---: | ---: | --- |
-| `FCU_Terrain_Roads_Plazas` | 7 | 7,454 | 3,770 | Ground basin, campus lawn, sidewalks, roads, 凱旋路 median, 噴水池廣場, ponds & bridges, 中央公園 berms |
-| `FCU_Landmarks_Primary` | 12 | 14,376 | 7,196 | 共善樓, 人言大樓, 忠勤樓, 科學與航太館, 圖書館, 丘逢甲紀念館, 商學大樓, 學思樓 |
-| `FCU_Buildings_Academic` | 7 | 8,350 | 4,174 | Remaining 16 campus buildings (incl. hollow 工學館 quad & terracotta 第一招待所) |
-| `FCU_Sports_Structures` | 7 | 3,058 | 1,564 | Vaulted 體育館, fly-under 司令台看台, 4×24 m floodlights, 50 m pool curb, 4 campus gates |
-| `FCU_Detail_Tier1` | 5 | 6,348 | 3,240 | Rooftop HVAC, solar PV arrays, crosswalk stripes, soccer goals, hoops, 學思園 pavilion (hidden on `low`) |
-| `FCU_Context_Tier2` | 5 | 11,668 | 5,914 | 文華路 騎樓 night-market arcades/awnings & Xitun surrounding city blocks (hidden on `low`) |
-| **Total** | **43** | **51,254** | **25,858** | **`1,418,184` bytes (`1.352 MB`)**, zero embedded bitmaps |
+| `FCU_Terrain_Roads_Plazas` | 7 | 3,752 | 2,050 | Ground basin, campus lawn, sidewalks, roads, 凱旋路 median, 噴水池廣場 + 6 stone/wood benches, ponds & bridges, 中央公園 berms |
+| `FCU_Landmarks_Primary` | 12 | 11,543 | 5,968 | 共善樓 (breezeway mullions/doors/benches/soffit drip trim), 人言大樓, 忠勤樓, 科學與航太館, 圖書館, 丘逢甲紀念館, 商學大樓, 學思樓 (vestibules, steps, sunshades, parapet caps) |
+| `FCU_Buildings_Academic` | 8 | 6,052 | 3,214 | Remaining 16 campus buildings (south sun-breakers, parapet caps, hollow 工學館 quad, overhanging-eave 第一招待所 with porch & door) |
+| `FCU_Sports_Structures` | 7 | 2,802 | 1,444 | Vaulted 體育館, fly-under 司令台看台, 4×24 m floodlights, 50 m pool curb, 4 campus gates |
+| `FCU_Detail_Tier1` | 5 | 3,246 | 1,650 | Rooftop HVAC, tilted solar PV panels, crosswalk stripes, soccer goals, hoops, 學思園 pavilion (hidden on `low`) |
+| `FCU_Context_Tier2` | 5 | 3,772 | 1,984 | 文華路 騎樓 night-market arcades/awnings & Xitun surrounding city blocks with near-campus parapets (hidden on `low`) |
+| **Total** | **44** | **31,167** | **16,310** | **`626,520` bytes (`611.8 KB`)** raw / **`93,126` bytes (`90.9 KB`)** `gzip -9`, zero embedded bitmaps |
+
+### Optimization & Encoding Metrics
+
+- **Analytical Per-Vertex AO (`COLOR_0`)**: Linear-space `VEC4` `UNSIGNED_BYTE` normalized
+  multipliers (`min 0.714`, `max 1.000`, `mean 0.900`, alpha `255`) baked directly in Blender
+  (ground contact AO, under-eave/soffit/arcade/breezeway cavity AO, vertical facade height lift,
+  and terrain footprint/pond-rim contact AO).
+- **`KHR_mesh_quantization`**: `POSITION` quantized to `SHORT` `VEC3` (`byteStride: 8`,
+  `normalized: true`, global uniform scale `S = 952.0`, step `0.02905 m`, max rounding error
+  `0.01453 m`); `NORMAL` re-normalized & quantized to `BYTE` `VEC3` (`byteStride: 4`,
+  `normalized: true`); vertex-deduplicated per primitive with `UNSIGNED_SHORT` indices.
+- **4 Shared Contiguous `bufferViews`**: All `POSITION`, `NORMAL`, `COLOR_0`, and `INDICES`
+  packed contiguously across primitives to shrink JSON metadata (`4` bufferViews instead of `176`)
+  and maximize cross-primitive `gzip -9` LZ77 compression (`243 KB -> 93 KB`).
+- **Clearance Verification**: Vectorized SAT triangle-vs-AABB check confirms `0` triangles
+  intrude the 共善樓 breezeway clearance volume (`x=122..258, y=0.2..8.15, z=45.6..62.4`);
+  post-quantization bounds match within `0.008 m` (共善樓) and `0.014 m` (人言大樓).
+- **Flat Ground Elevation Alignment**: Overlapping terrain/road/sidewalk/crosswalk layers are
+  snapped to distinct multiples of `S / 32767` (`~0.02905 m`) so zero Z-fighting occurs after quantization.
 
 ## Rebuilding
 
-Requires Blender 4.0+ (with `python3-numpy` available to Blender's Python runtime
-on Ubuntu 24.04) and Node.js (to serialize `src/world/fcuCampusData.js`):
+Requires Blender 4.0+ (with `numpy` in Blender's Python runtime on Ubuntu 24.04) and Node.js
+(to serialize `src/world/fcuCampusData.js`). The script exports raw GLB with vertex colors,
+runs numpy quantization/deduplication/SAT verification, and writes both `fcu_campus.glb` and
+`fcu_campus.glb.gz`:
 
 ```bash
 blender --background --python scripts/blender_build_fcu.py --python-exit-code 1

@@ -967,10 +967,35 @@ function main() {
     }
   }
 
-  // 5. Verify copied files exist in dist/.
+  // 5. Verify vendor/addons/ relative imports resolve cleanly.
+  const addonFiles = collectFiles(path.join(ROOT, 'vendor', 'addons'), new Set(['.js', '.mjs']));
+  for (const file of addonFiles) {
+    const info = getModuleInfo(file);
+    for (const imp of info.imports) {
+      if (!isLocalSpecifier(imp.specifier)) continue;
+      const target = resolveModuleSpecifier(file, imp.specifier, importMap);
+      if (!target.resolved || !fs.existsSync(target.resolved) || !fs.statSync(target.resolved).isFile()) {
+        errors.push(`${rel(file)}:${imp.line}: missing addon target "${imp.specifier}"`);
+      }
+    }
+  }
+
+  // 6. Verify copied files and model assets exist in dist/.
   for (const entry of REQUIRED_COPY_ENTRIES) {
     if (!fs.existsSync(path.join(DIST, entry))) {
       errors.push(`Build output missing expected entry: dist/${entry}`);
+    }
+  }
+  const copiedModels = [];
+  for (const name of ['fcu_campus.glb', 'fcu_campus.glb.gz']) {
+    const srcModel = path.join(ROOT, 'assets', 'models', name);
+    const dstModel = path.join(DIST, 'assets', 'models', name);
+    if (fs.existsSync(srcModel)) {
+      if (!fs.existsSync(dstModel)) {
+        errors.push(`Build output missing expected model asset: dist/assets/models/${name}`);
+      } else {
+        copiedModels.push(`${name} (${(fs.statSync(dstModel).size / 1024).toFixed(1)} KB)`);
+      }
     }
   }
 
@@ -979,7 +1004,8 @@ function main() {
     process.exit(1);
   }
 
-  console.log(`Build succeeded: dist/ created and validated (${srcFiles.length} src module(s) checked).`);
+  const modelNote = copiedModels.length ? `; models: ${copiedModels.join(', ')}` : '';
+  console.log(`Build succeeded: dist/ created and validated (${srcFiles.length} src + ${addonFiles.length} addon module(s) checked${modelNote}).`);
 }
 
 function reportErrors(errors) {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 import { DRONE_RADIUS, createCollisionResolver } from '../src/world/collision.js';
@@ -25,6 +26,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const GLB_PATH = path.join(REPO_ROOT, 'assets', 'models', 'fcu_campus.glb');
+const GLB_GZ_PATH = path.join(REPO_ROOT, 'assets', 'models', 'fcu_campus.glb.gz');
 
 const shapes = buildFcuCollisionShapes();
 
@@ -68,11 +70,11 @@ test('FCU spawn points exist with bilingual labels and are collision-free', () =
   }
 });
 
-test('assets/models/fcu_campus.glb is a valid glTF 2.0 binary with semantic layer nodes', () => {
+test('assets/models/fcu_campus.glb is a quantized glTF 2.0 binary with COLOR_0 AO and semantic layer nodes', () => {
   assert.ok(fs.existsSync(GLB_PATH), `missing ${GLB_PATH}`);
   const buf = fs.readFileSync(GLB_PATH);
   assert.ok(buf.byteLength >= 100 * 1024, `GLB unexpectedly small: ${buf.byteLength} bytes`);
-  assert.ok(buf.byteLength <= 2.5 * 1024 * 1024, `GLB exceeds 2.5 MB budget: ${buf.byteLength} bytes`);
+  assert.ok(buf.byteLength <= 650 * 1024, `GLB exceeds 650 KB budget: ${buf.byteLength} bytes`);
 
   const magic = buf.readUInt32LE(0);
   const version = buf.readUInt32LE(4);
@@ -85,6 +87,9 @@ test('assets/models/fcu_campus.glb is a valid glTF 2.0 binary with semantic laye
   const jsonType = buf.readUInt32LE(16);
   assert.equal(jsonType, 0x4e4f534a, 'first chunk must be JSON');
   const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString('utf8'));
+
+  assert.ok(gltf.extensionsUsed?.includes('KHR_mesh_quantization'), 'missing KHR_mesh_quantization in extensionsUsed');
+  assert.ok(gltf.extensionsRequired?.includes('KHR_mesh_quantization'), 'missing KHR_mesh_quantization in extensionsRequired');
 
   const nodeNames = (gltf.nodes || []).map((n) => n.name);
   const expectedNodes = [
@@ -100,8 +105,27 @@ test('assets/models/fcu_campus.glb is a valid glTF 2.0 binary with semantic laye
     assert.ok(nodeNames.includes(name), `GLB missing expected node: ${name}`);
   }
 
-  const primCount = (gltf.meshes || []).reduce((sum, m) => sum + (m.primitives?.length || 0), 0);
-  assert.ok(primCount > 0 && primCount <= 45, `unexpected primitive count: ${primCount}`);
+  const rootNode = gltf.nodes.find((n) => n.name === 'FCU_Campus_Root');
+  assert.ok(Array.isArray(rootNode?.scale) && rootNode.scale.length === 3, 'FCU_Campus_Root missing scale');
+  assert.ok(rootNode.scale[0] > 0, 'FCU_Campus_Root scale must be positive');
+  assert.equal(rootNode.scale[0], rootNode.scale[1], 'FCU_Campus_Root scale must be uniform');
+  assert.equal(rootNode.scale[1], rootNode.scale[2], 'FCU_Campus_Root scale must be uniform');
+
+  const prims = (gltf.meshes || []).flatMap((m) => m.primitives || []);
+  assert.ok(prims.length > 0 && prims.length <= 45, `unexpected primitive count: ${prims.length}`);
+  for (const pr of prims) {
+    assert.ok('COLOR_0' in (pr.attributes || {}), 'primitive missing COLOR_0 vertex AO attribute');
+  }
+});
+
+test('assets/models/fcu_campus.glb.gz exists, fits 180 KB budget, and gunzips identically to fcu_campus.glb', () => {
+  assert.ok(fs.existsSync(GLB_GZ_PATH), `missing ${GLB_GZ_PATH}`);
+  const gzBuf = fs.readFileSync(GLB_GZ_PATH);
+  const rawBuf = fs.readFileSync(GLB_PATH);
+  assert.ok(gzBuf.byteLength > 0 && gzBuf.byteLength <= 180 * 1024,
+    `GLB.gz exceeds 180 KB budget: ${gzBuf.byteLength} bytes`);
+  const inflated = zlib.gunzipSync(gzBuf);
+  assert.ok(inflated.equals(rawBuf), 'gunzipped fcu_campus.glb.gz does not match fcu_campus.glb byte-for-byte');
 });
 
 test('400 m track has realistic 1:1 dimensions', () => {

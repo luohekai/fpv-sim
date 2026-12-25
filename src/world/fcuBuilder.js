@@ -1,19 +1,18 @@
 // 1:1 Three.js builder for 逢甲大學 Feng Chia University (Taichung).
-// Loads the Blender-authored GLB (`assets/models/fcu_campus.glb`, or offline
-// base64 `globalThis.__FPV_INLINE_GLB__`) with a clean procedural massing
-// fallback while loading or if assets are unavailable. Persistent procedural
-// overlays (400 m track markings, courts, 50 m pool lanes, animated fountain
-// plume, instanced trees, street lamps, and toggleable bilingual nameplates)
-// remain synchronized with ./fcuCampusData.js.
+// Loads the compressed Blender-authored GLB (`assets/models/fcu_campus.glb.gz`,
+// falling back to `.glb`, or offline `globalThis.__FPV_INLINE_GLB_GZ__` /
+// `__FPV_INLINE_GLB__`). Applies world-space procedural PBR shaders
+// (`onBeforeCompile`, 0 KB image downloads), sculpted multi-lobe trees with
+// banyan aerial roots and 3D palms, instanced grass tufts and shrubs, and
+// balanced sunlit shadows. Persistent overlays remain synced to fcuCampusData.js.
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   FCU_BOUNDS,
   FCU_BUILDINGS,
-  FCU_CITY_BLOCKS,
   FCU_COURTS,
-  FCU_FLOODLIGHTS,
   FCU_FOUNTAIN,
   FCU_GARDENS,
   FCU_GATES,
@@ -21,10 +20,13 @@ import {
   FCU_PONDS,
   FCU_POOL,
   FCU_ROADS,
+  FCU_SPAWN_POINTS,
   FCU_STREET_LAMPS,
   FCU_TRACK,
   FCU_TREES,
+  distanceToRoad,
   getFcuBuildingParts,
+  trackOvalDistance,
 } from './fcuCampusData.js';
 
 function makeCanvas(w, h) {
@@ -45,207 +47,83 @@ function seededRand(seed) {
   };
 }
 
+function normalizeForMerge(srcGeo) {
+  const g = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+  if (!g.attributes.normal) g.computeVertexNormals();
+  const count = g.attributes.position.count;
+  if (!g.attributes.uv) {
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  return g;
+}
+
 // ---------------------------------------------------------------------------
-// Procedural canvas textures
+// Persistent crisp procedural canvas textures (overlays + signage + bark/shadow)
 // ---------------------------------------------------------------------------
-function makeFacadeTexture(style) {
-  const w = 256;
-  const h = 256;
+function makeBarkTexture() {
+  const w = 64;
+  const h = 128;
   const c = makeCanvas(w, h);
   const ctx = c.getContext('2d');
-  const rand = seededRand(style.length * 131 + style.charCodeAt(0));
-
-  const palettes = {
-    white: { wall: '#e8e5dd', trim: '#c9c4b8', win: '#426078', lit: '#7ea2ba', cols: 4, rows: 4, band: true },
-    tile: { wall: '#d6c6b2', trim: '#b7a38d', win: '#435869', lit: '#7391a8', cols: 4, rows: 4, tile: true },
-    brick: { wall: '#7b2c31', trim: '#dcd4c8', win: '#2f4050', lit: '#59748c', cols: 4, rows: 4, brick: true },
-    glass: { wall: '#31536b', trim: '#8eb1c7', win: '#4e7c9b', lit: '#8dc0dc', cols: 6, rows: 5, glass: true },
-    concrete: { wall: '#b8bdc2', trim: '#9299a0', win: '#3c4f5f', lit: '#6b859a', cols: 4, rows: 4 },
-    sport: { wall: '#cbd2d6', trim: '#4b657a', win: '#375166', lit: '#6c8ea8', cols: 4, rows: 2, louvers: true },
-    wood: { wall: '#d8e4ea', trim: '#a87c4f', win: '#517389', lit: '#9dc2d6', cols: 4, rows: 2, wood: true },
-    city: { wall: '#cbc8c0', trim: '#aba79e', win: '#526270', lit: '#8798a6', cols: 4, rows: 5 },
-  };
-  const p = palettes[style] || palettes.concrete;
-  ctx.fillStyle = p.wall;
+  const rand = seededRand(4411);
+  ctx.fillStyle = '#8b7560';
   ctx.fillRect(0, 0, w, h);
-
-  if (p.brick) {
-    ctx.strokeStyle = 'rgba(42,10,12,0.28)';
-    ctx.lineWidth = 1;
-    for (let y = 0; y < h; y += 8) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-      const off = ((y / 8) % 2) * 8;
-      for (let x = off; x < w; x += 16) {
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 8); ctx.stroke();
-      }
-    }
-    for (let i = 0; i < 600; i++) {
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,210,190,0.06)' : 'rgba(25,0,4,0.12)';
-      ctx.fillRect(rand() * w, rand() * h, 14, 7);
-    }
-  } else if (p.tile) {
-    ctx.strokeStyle = 'rgba(90,72,56,0.18)';
-    ctx.lineWidth = 1;
-    for (let y = 0; y < h; y += 16) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    }
-    for (let x = 0; x < w; x += 16) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-    }
-  } else if (p.glass) {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#5a8eb0');
-    grad.addColorStop(0.5, '#3b6482');
-    grad.addColorStop(1, '#264359');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-  } else if (!p.wood) {
-    for (let i = 0; i < 900; i++) {
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.04)' : 'rgba(20,25,30,0.04)';
-      ctx.fillRect(rand() * w, rand() * h, 4, 4);
-    }
+  for (let x = 0; x < w; x += 2) {
+    const shade = rand();
+    ctx.fillStyle = shade > 0.62 ? '#a48c74' : shade > 0.3 ? '#7c6753' : '#63503e';
+    ctx.fillRect(x, 0, 2, h);
   }
-
-  // Floor slabs & window grid
-  const cw = w / p.cols;
-  const rh = h / p.rows;
-  for (let r = 0; r < p.rows; r++) {
-    const ry = r * rh;
-    // Spandrel / floor slab line
-    ctx.fillStyle = p.trim;
-    ctx.fillRect(0, ry, w, p.glass ? 5 : 8);
-
-    if (p.glass) {
-      for (let col = 0; col < p.cols; col++) {
-        const rx = col * cw;
-        ctx.fillStyle = rand() > 0.35 ? p.win : p.lit;
-        ctx.fillRect(rx + 2, ry + 5, cw - 4, rh - 7);
-        ctx.fillStyle = 'rgba(255,255,255,0.08)';
-        ctx.fillRect(rx + 4, ry + 8, (cw - 8) * 0.45, rh - 14);
-      }
-      ctx.fillStyle = 'rgba(200,226,240,0.45)';
-      ctx.fillRect(0, ry + 4, w, 2);
-    } else if (p.wood) {
-      // Kengo Kuma Virtuosi Hall: floor-to-ceiling glazing behind warm cedar slats
-      ctx.fillStyle = '#38586e';
-      ctx.fillRect(0, ry + 10, w, rh - 18);
-      for (let rx = 0; rx < w; rx += 10) {
-        const shade = rand() > 0.5 ? '#ba8b58' : '#a17344';
-        ctx.fillStyle = shade;
-        ctx.fillRect(rx, ry + 2, 4, rh - 2);
-      }
-      // Slab overhang band
-      ctx.fillStyle = '#8b5f35';
-      ctx.fillRect(0, ry, w, 12);
-    } else if (p.louvers) {
-      ctx.fillStyle = '#3b5368';
-      ctx.fillRect(10, ry + rh * 0.25, w - 20, rh * 0.38);
-      ctx.fillStyle = 'rgba(225,232,238,0.65)';
-      for (let x = 10; x < w - 10; x += 12) ctx.fillRect(x, ry + rh * 0.25, 3, rh * 0.38);
-    } else {
-      for (let col = 0; col < p.cols; col++) {
-        const rx = col * cw;
-        const padX = p.band ? 5 : 10;
-        const padY = p.brick ? 14 : 16;
-        const winW = cw - padX * 2;
-        const winH = rh - padY - 10;
-        ctx.fillStyle = p.trim;
-        ctx.fillRect(rx + padX - 2, ry + padY - 2, winW + 4, winH + 4);
-        ctx.fillStyle = rand() > 0.3 ? p.win : p.lit;
-        ctx.fillRect(rx + padX, ry + padY, winW, winH);
-        ctx.fillStyle = 'rgba(255,255,255,0.2)';
-        ctx.fillRect(rx + padX + winW * 0.48, ry + padY, 2, winH);
-        if (p.brick) {
-          ctx.fillStyle = '#e6dfd3';
-          ctx.fillRect(rx + padX - 3, ry + padY + winH, winW + 6, 4);
-        }
-      }
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function makeWoodSlatTexture() {
-  const c = makeCanvas(256, 256);
-  const ctx = c.getContext('2d');
-  const rand = seededRand(8801);
-  ctx.fillStyle = '#a47544';
-  ctx.fillRect(0, 0, 256, 256);
-  for (let x = 0; x < 256; x += 12) {
-    ctx.fillStyle = rand() > 0.5 ? '#d9ab73' : '#bf8d56';
-    ctx.fillRect(x, 0, 8, 256);
-    ctx.fillStyle = '#6c4926';
-    ctx.fillRect(x + 8, 0, 4, 256);
+  for (let i = 0; i < 120; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(54,40,28,0.28)' : 'rgba(176,162,134,0.22)';
+    ctx.fillRect(rand() * w, rand() * h, 1 + rand() * 3, 6 + rand() * 18);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 2);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
   return tex;
 }
 
-function makeGreenRoofTexture() {
-  const c = makeCanvas(512, 256);
-  const ctx = c.getContext('2d');
-  const rand = seededRand(202501);
-  ctx.fillStyle = '#638849';
-  ctx.fillRect(0, 0, 512, 256);
-  for (let i = 0; i < 4500; i++) {
-    ctx.fillStyle = rand() > 0.48 ? 'rgba(130,170,88,0.28)' : 'rgba(62,92,42,0.28)';
-    ctx.fillRect(rand() * 512, rand() * 256, 3 + rand() * 4, 3 + rand() * 4);
-  }
-  // Curved gravel walking ribbons
-  ctx.strokeStyle = 'rgba(222,216,198,0.75)';
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.moveTo(0, 140);
-  ctx.bezierCurveTo(160, 70, 340, 200, 512, 118);
-  ctx.stroke();
-  ctx.strokeStyle = '#9b7447';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(4, 4, 504, 248);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function makeGroundTexture() {
-  const s = 512;
+function makeCanopyShadowTexture() {
+  const s = 64;
   const c = makeCanvas(s, s);
   const ctx = c.getContext('2d');
-  const rand = seededRand(1357);
-  ctx.fillStyle = '#6c8d52';
+  const grad = ctx.createRadialGradient(s / 2, s / 2, s * 0.08, s / 2, s / 2, s * 0.49);
+  grad.addColorStop(0.0, 'rgba(18,32,22,0.68)');
+  grad.addColorStop(0.55, 'rgba(20,34,24,0.44)');
+  grad.addColorStop(0.82, 'rgba(22,36,26,0.16)');
+  grad.addColorStop(1.0, 'rgba(22,36,26,0.0)');
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, s, s);
-  for (let i = 0; i < 8000; i++) {
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(130,164,90,0.2)' : 'rgba(72,98,48,0.2)';
-    ctx.fillRect(rand() * s, rand() * s, 3, 4);
+  // Subtle dappled sunlit pinholes through foliage
+  const rand = seededRand(7123);
+  ctx.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 14; i++) {
+    const a = rand() * Math.PI * 2;
+    const r = rand() * s * 0.34;
+    const rx = s / 2 + Math.cos(a) * r;
+    const ry = s / 2 + Math.sin(a) * r;
+    const rad = 2.0 + rand() * 3.5;
+    const pg = ctx.createRadialGradient(rx, ry, 0, rx, ry, rad);
+    pg.addColorStop(0, 'rgba(0,0,0,0.45)');
+    pg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.arc(rx, ry, rad, 0, Math.PI * 2);
+    ctx.fill();
   }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(16, 16);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
+  ctx.globalCompositeOperation = 'source-over';
+  return new THREE.CanvasTexture(c);
 }
 
 function makeTrackTexture() {
-  // Exact aspect of the stadium oval bounding box: widthEW x lengthNS
   const t = FCU_TRACK;
   const w = 1024;
   const h = Math.round(w * (t.lengthNS / t.widthEW));
   const c = makeCanvas(w, h);
   const ctx = c.getContext('2d');
 
-  // Surround apron
   ctx.fillStyle = '#73915a';
   ctx.fillRect(0, 0, w, h);
 
@@ -263,7 +141,6 @@ function makeTrackTexture() {
     ctx.closePath();
   }
 
-  // Outer concrete curb
   stadiumPath(t.outerRadius);
   ctx.fillStyle = '#c45b42';
   ctx.fill();
@@ -271,7 +148,6 @@ function makeTrackTexture() {
   ctx.strokeStyle = '#e8eaec';
   ctx.stroke();
 
-  // 8 lane markings
   ctx.strokeStyle = 'rgba(248,250,252,0.9)';
   ctx.lineWidth = 2.6;
   for (let i = 1; i < t.lanes; i++) {
@@ -279,13 +155,11 @@ function makeTrackTexture() {
     ctx.stroke();
   }
 
-  // Green infield
   stadiumPath(t.innerRadius);
   ctx.fillStyle = '#4e8340';
   ctx.fill();
   ctx.save();
   ctx.clip();
-  // Mowed grass stripes
   const stripeH = 38;
   for (let y = 0; y < h; y += stripeH) {
     if (Math.floor(y / stripeH) % 2 === 0) {
@@ -299,7 +173,6 @@ function makeTrackTexture() {
   stadiumPath(t.innerRadius);
   ctx.stroke();
 
-  // Soccer pitch lines inside infield
   const pw = 54 * pxPerM;
   const ph = 84 * pxPerM;
   ctx.strokeStyle = 'rgba(255,255,255,0.86)';
@@ -312,13 +185,11 @@ function makeTrackTexture() {
   ctx.beginPath();
   ctx.arc(cx, cy, 9.15 * pxPerM, 0, Math.PI * 2);
   ctx.stroke();
-  // Penalty boxes
   const boxW = 32 * pxPerM;
   const boxH = 14 * pxPerM;
   ctx.strokeRect(cx - boxW / 2, cy - ph / 2, boxW, boxH);
   ctx.strokeRect(cx - boxW / 2, cy + ph / 2 - boxH, boxW, boxH);
 
-  // Start / finish checkered line on west straight near grandstand
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(cx - t.outerRadius * pxPerM, cy - 3, t.lanes * t.laneWidth * pxPerM, 6);
 
@@ -333,11 +204,9 @@ function makeCourtsTexture() {
   const h = 1024;
   const c = makeCanvas(w, h);
   const ctx = c.getContext('2d');
-  // Base asphalt surround
   ctx.fillStyle = '#53606b';
   ctx.fillRect(0, 0, w, h);
 
-  // Top half: 2 green/blue tennis courts side-by-side
   const drawTennis = (x, y, cw, ch) => {
     ctx.fillStyle = '#2e6f56';
     ctx.fillRect(x, y, cw, ch);
@@ -355,7 +224,6 @@ function makeCourtsTexture() {
   drawTennis(24, 24, 224, 420);
   drawTennis(264, 24, 224, 420);
 
-  // Lower half: 2 basketball courts + 2 volleyball courts
   const drawBasketball = (x, y, cw, ch) => {
     ctx.fillStyle = '#2f6c78';
     ctx.fillRect(x, y, cw, ch);
@@ -401,12 +269,10 @@ function makePoolTexture() {
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#259ec4';
   ctx.fillRect(0, 0, w, h);
-  // Subtle tile grid
   ctx.strokeStyle = 'rgba(255,255,255,0.16)';
   ctx.lineWidth = 1;
   for (let x = 0; x < w; x += 16) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
   for (let y = 0; y < h; y += 16) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
-  // 8 lane lines (dark blue) + white floating divider dashes
   const laneH = h / 8;
   for (let i = 0; i < 8; i++) {
     const cy = i * laneH + laneH / 2;
@@ -430,7 +296,6 @@ function makePoolTexture() {
 function makeNameplateTexture(zh, en, accent = '#c97e2a') {
   const c = makeCanvas(512, 128);
   const ctx = c.getContext('2d');
-  // Dark slate card with crisp border and warm amber accent strip
   ctx.fillStyle = 'rgba(18, 25, 34, 0.90)';
   ctx.fillRect(4, 4, 504, 120);
   ctx.strokeStyle = 'rgba(241, 245, 249, 0.45)';
@@ -494,8 +359,8 @@ function makeSkyDome(sunDir) {
           col = mix(uHorizonColor, uGroundColor, smoothstep(0.0, -0.3, h));
         }
         float sunAmt = max(dot(d, normalize(uSunDir)), 0.0);
-        col += uWarmGlow * (exp(-abs(h) * 6.5) * pow(sunAmt, 2.2) * 0.35);
-        col += uWarmGlow * pow(sunAmt, 30.0) * 0.45;
+        col += uWarmGlow * (exp(-abs(h) * 6.5) * pow(max(sunAmt, 0.0001), 2.2) * 0.35);
+        col += uWarmGlow * pow(max(sunAmt, 0.0001), 30.0) * 0.45;
         col += vec3(1.0, 0.98, 0.92) * smoothstep(0.9986, 0.9997, sunAmt) * 1.4;
         gl_FragColor = vec4(col, 1.0);
       }
@@ -505,9 +370,667 @@ function makeSkyDome(sunDir) {
 }
 
 // ---------------------------------------------------------------------------
+// World-space procedural PBR shaders (0 KB image downloads)
+// ---------------------------------------------------------------------------
+const FCU_NOISE_GLSL = /* glsl */ `
+varying vec3 vFcuWPos;
+varying vec3 vFcuWNrm;
+float fcuHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float fcuNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(fcuHash21(i), fcuHash21(i + vec2(1.0, 0.0)), f.x),
+    mix(fcuHash21(i + vec2(0.0, 1.0)), fcuHash21(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}
+float fcuFbm(vec2 p) {
+  float v = 0.5 * fcuNoise(p);
+  v += 0.25 * fcuNoise(p * 2.03 + 11.7);
+  v += 0.125 * fcuNoise(p * 4.07 + 23.1);
+  return v;
+}
+`;
+
+const FCU_WORLD_VERT_SNIPPET = /* glsl */ `
+#include <worldpos_vertex>
+vec4 fcuWp = vec4(transformed, 1.0);
+vec3 fcuWn = objectNormal;
+#ifdef USE_INSTANCING
+  fcuWp = instanceMatrix * fcuWp;
+  fcuWn = mat3(instanceMatrix) * fcuWn;
+#endif
+fcuWp = modelMatrix * fcuWp;
+vFcuWPos = fcuWp.xyz;
+vFcuWNrm = normalize(mat3(modelMatrix) * fcuWn + vec3(0.0, 1e-6, 0.0));
+`;
+
+function matchGlbShaderVariant(matName) {
+  if (/^Mat_(Grass_Lawn|Grass_Park|Green_Roof)$/i.test(matName)) return 'grass';
+  if (/^Mat_Glass_(Blue|Teal)$/i.test(matName)) return 'glass';
+  if (/^Mat_Brick_Burgundy$/i.test(matName)) return 'brick';
+  if (/^Mat_Tile_Sandstone$/i.test(matName)) return 'tile';
+  if (/^Mat_Concrete_(Light|Mid)$/i.test(matName)) return 'concrete';
+  if (/^Mat_City_/i.test(matName)) return 'city';
+  if (/^Mat_Hinoki_Wood$/i.test(matName)) return 'wood';
+  if (/^Mat_Asphalt$/i.test(matName)) return 'asphalt';
+  if (/^Mat_Paving_(Stone|Warm)$/i.test(matName)) return 'paving';
+  return null;
+}
+
+function getVariantFragmentBody(variant) {
+  switch (variant) {
+    case 'grass':
+      return /* glsl */ `
+        vec2 fcuGp = vFcuWPos.xz;
+        float fcuGrassFade = 1.0 - smoothstep(42.0, 130.0, fcuCamD);
+        float fcuM22 = fcuFbm(fcuGp / 22.0);
+        float fcuM7 = fcuFbm(fcuGp / 7.0 + vec2(3.1, 7.4));
+        float fcuDir = sin(dot(fcuGp, vec2(0.76, 0.65)) * 3.14159 + fcuNoise(fcuGp * 0.22) * 1.4) * 0.5 + 0.5;
+        float fcuMicro = fcuNoise(fcuGp / 0.15);
+        vec3 fcuTint = mix(vec3(0.84, 0.94, 0.80), vec3(1.13, 1.10, 0.88), clamp(fcuM22 * 0.65 + fcuM7 * 0.35, 0.0, 1.0));
+        diffuseColor.rgb *= fcuTint * mix(1.0, 0.94 + 0.10 * fcuDir, fcuGrassFade) * mix(1.0, 0.92 + 0.16 * fcuMicro, fcuGrassFade);
+        fcuRough = mix(0.82, 0.96, clamp(0.45 * fcuM7 + 0.55 * mix(0.5, fcuMicro, fcuGrassFade), 0.0, 1.0));
+      `;
+    case 'glass':
+      return /* glsl */ `
+        float fcuVert = 1.0 - step(0.70, abs(fcuN.y));
+        float fcuFade = 1.0 - smoothstep(140.0, 320.0, fcuCamD);
+        vec2 fcuUv = fcuWallUv / vec2(3.2, 3.6);
+        vec2 fcuCid = floor(fcuUv);
+        vec2 fcuF = fract(fcuUv);
+        float fcuRoom = fcuHash21(fcuCid);
+        float fcuSpandrel = max(1.0 - step(0.20, fcuF.y), step(0.93, fcuF.y));
+        float fcuMullion = max(max(1.0 - step(0.036, fcuF.x), step(0.964, fcuF.x)), step(0.486, fcuF.x) * (1.0 - step(0.514, fcuF.x)));
+        float fcuHasBlind = step(0.46, fcuHash21(fcuCid + vec2(19.3, 7.1)));
+        float fcuBlind = fcuHasBlind * step(0.28 + 0.42 * fcuRoom, fcuF.y);
+        float fcuSlat = 0.90 + 0.10 * sin(fcuF.y * 88.0);
+        vec3 fcuPane = mix(vec3(0.52, 0.68, 0.80), vec3(1.16, 1.24, 1.32), fcuRoom * 0.72);
+        fcuPane = mix(fcuPane, vec3(1.22, 1.18, 1.04) * fcuSlat, fcuBlind * 0.48);
+        fcuPane = mix(fcuPane, vec3(0.86, 1.04, 1.22), smoothstep(0.2, 0.93, fcuF.y) * 0.24);
+        fcuPane = mix(fcuPane, vec3(0.32, 0.40, 0.48), fcuMullion * 0.78);
+        fcuPane = mix(fcuPane, vec3(0.28, 0.36, 0.44), fcuSpandrel * 0.82);
+        diffuseColor.rgb *= mix(vec3(1.0), fcuPane, fcuVert * fcuFade);
+        float fcuGlassR = mix(0.09, 0.14, fcuRoom);
+        fcuGlassR = mix(fcuGlassR, 0.22, max(fcuSpandrel, fcuMullion));
+        fcuRough = mix(0.14, fcuGlassR, fcuVert * fcuFade);
+      `;
+    case 'brick':
+      return /* glsl */ `
+        float fcuVert = 1.0 - step(0.70, abs(fcuN.y));
+        float fcuFade = 1.0 - smoothstep(28.0, 88.0, fcuCamD);
+        vec2 fcuBu = fcuWallUv / vec2(0.24, 0.08);
+        float fcuRow = floor(fcuBu.y);
+        fcuBu.x += mod(fcuRow, 2.0) * 0.5;
+        vec2 fcuBid = floor(fcuBu);
+        vec2 fcuBf = fract(fcuBu);
+        float fcuMort = max(1.0 - smoothstep(0.0, 0.08, min(fcuBf.x, 1.0 - fcuBf.x)), 1.0 - smoothstep(0.0, 0.11, min(fcuBf.y, 1.0 - fcuBf.y)));
+        float fcuBtone = mix(0.82, 1.18, fcuHash21(fcuBid));
+        float fcuMacro = fcuFbm(fcuWallUv * 0.22);
+        vec3 fcuBrk = diffuseColor.rgb * (0.90 + 0.18 * fcuMacro);
+        vec3 fcuBrkDet = mix(fcuBrk * fcuBtone, vec3(0.29, 0.22, 0.20), fcuMort * 0.42);
+        diffuseColor.rgb = mix(fcuBrk, fcuBrkDet, fcuVert * fcuFade);
+        fcuRough = mix(0.82, 0.95, fcuMort * fcuVert * fcuFade);
+      `;
+    case 'tile':
+      return /* glsl */ `
+        float fcuVert = 1.0 - step(0.70, abs(fcuN.y));
+        float fcuFade = 1.0 - smoothstep(50.0, 165.0, fcuCamD);
+        vec2 fcuTu = fcuWallUv / vec2(0.30, 0.15);
+        vec2 fcuTid = floor(fcuTu);
+        vec2 fcuTf = fract(fcuTu);
+        float fcuSeam = max(1.0 - smoothstep(0.0, 0.06, min(fcuTf.x, 1.0 - fcuTf.x)), 1.0 - smoothstep(0.0, 0.09, min(fcuTf.y, 1.0 - fcuTf.y)));
+        float fcuTtone = mix(0.90, 1.10, fcuHash21(fcuTid));
+        float fcuFlr = 1.0 - smoothstep(0.0, 0.035, fract(fcuWallUv.y / 3.6));
+        float fcuGr = fcuFbm(fcuWallUv * 0.25);
+        vec3 fcuBase = diffuseColor.rgb * (0.93 + 0.14 * fcuGr);
+        vec3 fcuDet = fcuBase * fcuTtone * (1.0 - fcuSeam * 0.18);
+        diffuseColor.rgb = mix(fcuBase, fcuDet, fcuVert * fcuFade);
+        diffuseColor.rgb *= (1.0 - fcuFlr * 0.08 * fcuVert);
+        fcuRough = mix(0.74, 0.89, clamp(fcuSeam * fcuFade * 0.7 + fcuGr * 0.35, 0.0, 1.0));
+      `;
+    case 'concrete':
+      return /* glsl */ `
+        float fcuVert = 1.0 - step(0.70, abs(fcuN.y));
+        float fcuFade = 1.0 - smoothstep(95.0, 240.0, fcuCamD);
+        vec2 fcuPu = (abs(fcuN.y) > 0.65 ? vFcuWPos.xz : fcuWallUv) / vec2(2.4, 3.6);
+        vec2 fcuPid = floor(fcuPu);
+        vec2 fcuPf = fract(fcuPu);
+        float fcuSeam = max(1.0 - smoothstep(0.0, 0.022, min(fcuPf.x, 1.0 - fcuPf.x)), 1.0 - smoothstep(0.0, 0.018, min(fcuPf.y, 1.0 - fcuPf.y)));
+        float fcuGrain = fcuFbm((abs(fcuN.y) > 0.65 ? vFcuWPos.xz : fcuWallUv) * 1.1);
+        float fcuStreak = fcuNoise(vec2(fcuWallUv.x * 0.55, fcuWallUv.y * 0.09));
+        float fcuGroundAo = mix(0.90, 1.0, smoothstep(0.0, 2.8, vFcuWPos.y));
+        float fcuPtone = mix(0.94, 1.06, fcuHash21(fcuPid));
+        diffuseColor.rgb *= fcuPtone * (0.91 + 0.14 * fcuGrain) * mix(1.0, 0.90 + 0.14 * fcuStreak, fcuVert) * mix(1.0, fcuGroundAo, fcuVert);
+        diffuseColor.rgb *= (1.0 - fcuSeam * 0.22 * fcuFade);
+        fcuRough = mix(0.80, 0.94, clamp(0.6 * fcuGrain + 0.4 * fcuSeam, 0.0, 1.0));
+      `;
+    case 'city':
+      return /* glsl */ `
+        float fcuVert = 1.0 - step(0.70, abs(fcuN.y));
+        float fcuFade = 1.0 - smoothstep(220.0, 520.0, fcuCamD);
+        vec2 fcuPu = fcuWallUv / vec2(2.4, 3.6);
+        vec2 fcuPf = fract(fcuPu);
+        float fcuPseam = max(1.0 - smoothstep(0.0, 0.025, min(fcuPf.x, 1.0 - fcuPf.x)), 1.0 - smoothstep(0.0, 0.022, min(fcuPf.y, 1.0 - fcuPf.y)));
+        vec2 fcuWu = fcuWallUv / vec2(3.0, 3.6);
+        vec2 fcuWid = floor(fcuWu);
+        vec2 fcuWf = fract(fcuWu);
+        float fcuInWin = step(0.18, fcuWf.x) * (1.0 - step(0.82, fcuWf.x)) * step(0.32, fcuWf.y) * (1.0 - step(0.80, fcuWf.y));
+        float fcuWinLit = fcuHash21(fcuWid);
+        float fcuGrain = fcuFbm((abs(fcuN.y) > 0.65 ? vFcuWPos.xz : fcuWallUv) * 0.35);
+        vec3 fcuWinCol = mix(vec3(0.18, 0.25, 0.33), vec3(0.42, 0.54, 0.65), fcuWinLit);
+        diffuseColor.rgb *= (0.90 + 0.16 * fcuGrain) * (1.0 - fcuPseam * 0.14 * fcuFade);
+        diffuseColor.rgb = mix(diffuseColor.rgb, fcuWinCol, fcuInWin * fcuVert * fcuFade * 0.85);
+        fcuRough = mix(0.84, 0.24, fcuInWin * fcuVert * fcuFade);
+      `;
+    case 'wood':
+      return /* glsl */ `
+        vec2 fcuWp2 = abs(fcuN.y) > 0.65 ? vFcuWPos.xz : fcuWallUv;
+        float fcuFade = 1.0 - smoothstep(48.0, 155.0, fcuCamD);
+        float fcuPlank = fcuWp2.y / 0.15;
+        float fcuPid = floor(fcuPlank);
+        float fcuPf = fract(fcuPlank);
+        float fcuJoint = 1.0 - smoothstep(0.0, 0.09, min(fcuPf, 1.0 - fcuPf));
+        float fcuGrain = fcuNoise(vec2(fcuWp2.x * 0.9, fcuWp2.y * 18.0));
+        float fcuRing = sin(fcuWp2.y * 62.0 + fcuNoise(fcuWp2 * 2.1) * 5.0) * 0.5 + 0.5;
+        float fcuPtone = mix(0.86, 1.15, fcuHash21(vec2(fcuPid, 3.7)));
+        diffuseColor.rgb *= fcuPtone * (0.90 + 0.14 * fcuGrain) * (0.94 + 0.08 * fcuRing);
+        diffuseColor.rgb *= (1.0 - fcuJoint * 0.28 * fcuFade);
+        float fcuSoffit = smoothstep(-0.12, -0.75, fcuN.y);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.24, 1.06, 0.80) + vec3(0.08, 0.045, 0.015), fcuSoffit * 0.65);
+        fcuRough = mix(0.58, 0.76, clamp(0.5 * fcuGrain + 0.5 * fcuJoint * fcuFade, 0.0, 1.0));
+      `;
+    case 'asphalt':
+      return /* glsl */ `
+        vec2 fcuAp = vFcuWPos.xz;
+        float fcuAgg = fcuNoise(fcuAp * 7.2);
+        float fcuPatch = fcuFbm(fcuAp * 0.35);
+        float fcuWear = fcuNoise(vec2(fcuAp.x * 1.1, fcuAp.y * 0.14));
+        diffuseColor.rgb *= (0.87 + 0.20 * fcuPatch) * (0.92 + 0.16 * fcuAgg);
+        fcuRough = mix(0.78, 0.95, clamp(0.52 * fcuAgg + 0.48 * fcuWear, 0.0, 1.0));
+      `;
+    case 'paving':
+      return /* glsl */ `
+        vec2 fcuSv = vFcuWPos.xz / 0.9;
+        float fcuFade = 1.0 - smoothstep(55.0, 175.0, fcuCamD);
+        vec2 fcuSid = floor(fcuSv);
+        vec2 fcuSf = fract(fcuSv);
+        float fcuJoint = max(1.0 - smoothstep(0.0, 0.032, min(fcuSf.x, 1.0 - fcuSf.x)), 1.0 - smoothstep(0.0, 0.032, min(fcuSf.y, 1.0 - fcuSf.y)));
+        float fcuStone = mix(0.89, 1.11, fcuHash21(fcuSid));
+        float fcuSpeck = fcuNoise(vFcuWPos.xz * 8.5);
+        diffuseColor.rgb *= mix(1.0, fcuStone, fcuFade) * (0.93 + 0.12 * fcuSpeck);
+        diffuseColor.rgb *= (1.0 - fcuJoint * 0.24 * fcuFade);
+        fcuRough = mix(0.66, 0.86, clamp(0.65 * fcuSpeck + 0.35 * fcuHash21(fcuSid + 5.2), 0.0, 1.0));
+        fcuRough = mix(fcuRough, 0.94, fcuJoint * fcuFade);
+      `;
+    default:
+      return '';
+  }
+}
+
+function patchWorldSpaceMaterial(mat, variant) {
+  const body = getVariantFragmentBody(variant);
+  if (!body) return;
+  mat.customProgramCacheKey = () => `fcu-${variant}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vFcuWPos;\nvarying vec3 vFcuWNrm;')
+      .replace('#include <worldpos_vertex>', FCU_WORLD_VERT_SNIPPET);
+
+    let frag = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${FCU_NOISE_GLSL}`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 fcuN = normalize(vFcuWNrm + vec3(0.0, 1e-6, 0.0));
+        vec2 fcuWallUv = abs(fcuN.x) > abs(fcuN.z) ? vFcuWPos.zy : vFcuWPos.xy;
+        float fcuCamD = length(vFcuWPos - cameraPosition);
+        float fcuRough = -1.0;
+        ${body}`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        '#include <roughnessmap_fragment>\nif (fcuRough >= 0.0) roughnessFactor = fcuRough;',
+      );
+
+    if (variant === 'glass') {
+      frag = frag.replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        float fcuNdv = clamp(dot(geometryNormal, geometryViewDir), 0.0, 1.0);
+        float fcuFres = pow(max(1.0 - fcuNdv, 0.0001), 3.0);
+        vec3 fcuSkyRef = mix(vec3(0.72, 0.84, 0.95), vec3(0.32, 0.58, 0.88), clamp(fcuN.y * 0.5 + 0.5, 0.0, 1.0));
+        reflectedLight.indirectSpecular += fcuSkyRef * fcuFres * 0.52;`,
+      );
+    }
+    shader.fragmentShader = frag;
+  };
+  mat.needsUpdate = true;
+}
+
+function patchFoliageMaterial(mat, timeUniform, sunDir, { swayAmp = 0.08, sssStrength = 0.44, key = 'fcu-foliage' } = {}) {
+  mat.customProgramCacheKey = () => key;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.uniforms.uSunDir = { value: sunDir.clone().normalize() };
+    shader.uniforms.uSwayAmp = { value: swayAmp };
+    shader.uniforms.uSssStrength = { value: sssStrength };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        uniform float uSwayAmp;
+        varying vec3 vFcuWPos;
+        varying float vFcuLocalY;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vFcuLocalY = clamp(position.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 fcuInstPos = vec3(0.0);
+        #ifdef USE_INSTANCING
+          fcuInstPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+        #endif
+        float fcuPhase = uTime * 1.45 + fcuInstPos.x * 0.13 + fcuInstPos.z * 0.11;
+        float fcuWeight = max(position.y + 0.35, 0.0);
+        transformed.x += sin(fcuPhase + position.y * 1.2) * uSwayAmp * fcuWeight;
+        transformed.z += cos(fcuPhase * 0.85 + position.x * 0.9) * uSwayAmp * 0.72 * fcuWeight;`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 fcuWp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          fcuWp = instanceMatrix * fcuWp;
+        #endif
+        vFcuWPos = (modelMatrix * fcuWp).xyz;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSunDir;
+        uniform float uSssStrength;
+        varying vec3 vFcuWPos;
+        varying float vFcuLocalY;
+        float fcuLeafHash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+        float fcuLeafNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(fcuLeafHash(i), fcuLeafHash(i + vec2(1.0, 0.0)), f.x),
+            mix(fcuLeafHash(i + vec2(0.0, 1.0)), fcuLeafHash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float fcuStip = fcuLeafNoise(vFcuWPos.xz * 2.6 + vFcuWPos.y * 1.9);
+        float fcuCluster = fcuLeafNoise(vFcuWPos.xz * 0.75 - vFcuWPos.y * 0.6);
+        diffuseColor.rgb *= mix(0.84, 1.15, fcuStip * 0.55 + fcuCluster * 0.45);`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        vec3 fcuViewW = normalize(vFcuWPos - cameraPosition + vec3(0.0, 1e-6, 0.0));
+        float fcuBack = pow(max(dot(fcuViewW, uSunDir), 0.0001), 2.8);
+        float fcuSss = fcuBack * (0.30 + 0.70 * vFcuLocalY) * uSssStrength;
+        reflectedLight.directDiffuse += vec3(0.46, 0.58, 0.14) * fcuSss;`,
+      );
+  };
+  mat.needsUpdate = true;
+}
+
+function patchGrassTuftMaterial(mat, timeUniform) {
+  mat.customProgramCacheKey = () => 'fcu-grass-tuft';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec3 fcuInstP = vec3(0.0);
+        #ifdef USE_INSTANCING
+          fcuInstP = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+        #endif
+        float fcuBend = position.y * position.y;
+        float fcuWave = sin(uTime * 1.9 + fcuInstP.x * 0.14 + fcuInstP.z * 0.11);
+        float fcuGust = cos(uTime * 0.85 + fcuInstP.x * 0.06 - fcuInstP.z * 0.05) * 0.45;
+        transformed.x += (fcuWave * 0.16 + fcuGust * 0.10) * fcuBend;
+        transformed.z += fcuWave * 0.08 * fcuBend;`,
+      );
+  };
+  mat.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Organic procedural foliage & trunk geometries (zero external files)
+// ---------------------------------------------------------------------------
+function buildBranchedTrunkGeometry() {
+  const parts = [];
+
+  // Smooth continuous flared buttress trunk profile (zero horizontal step seam)
+  const profile = [
+    new THREE.Vector2(1.42, 0.0),
+    new THREE.Vector2(1.12, 0.08),
+    new THREE.Vector2(0.86, 0.18),
+    new THREE.Vector2(0.68, 0.34),
+    new THREE.Vector2(0.58, 0.48),
+    new THREE.Vector2(0.50, 0.56),
+    new THREE.Vector2(0.32, 0.62),
+  ];
+  const trunkLathe = new THREE.LatheGeometry(profile, 9);
+  trunkLathe.computeVertexNormals();
+  parts.push(normalizeForMerge(trunkLathe));
+  trunkLathe.dispose();
+
+  // 4 spreading upper limbs emerging smoothly below the crotch into the 6-lobe canopy
+  const limbs = [
+    { ang: 0.25, tilt: 0.72, len: 0.56, rTop: 0.15, rBot: 0.28, y0: 0.44 },
+    { ang: 1.88, tilt: 0.78, len: 0.52, rTop: 0.14, rBot: 0.26, y0: 0.46 },
+    { ang: 3.35, tilt: 0.68, len: 0.58, rTop: 0.15, rBot: 0.27, y0: 0.43 },
+    { ang: 4.95, tilt: 0.75, len: 0.50, rTop: 0.14, rBot: 0.25, y0: 0.48 },
+  ];
+  const mat = new THREE.Matrix4();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  for (const lb of limbs) {
+    const lg = new THREE.CylinderGeometry(lb.rTop, lb.rBot, lb.len, 7, 1);
+    lg.translate(0, lb.len / 2, 0);
+    euler.set(lb.tilt, lb.ang, 0, 'YXZ');
+    quat.setFromEuler(euler);
+    mat.makeRotationFromQuaternion(quat);
+    mat.setPosition(Math.sin(lb.ang) * 0.08, lb.y0, Math.cos(lb.ang) * 0.08);
+    lg.applyMatrix4(mat);
+    parts.push(normalizeForMerge(lg));
+    lg.dispose();
+  }
+
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+function buildMultiLobeCanopyGeometry(lobes) {
+  const parts = [];
+  for (let li = 0; li < lobes.length; li++) {
+    const lb = lobes[li];
+    // Weld shared vertices FIRST so displacement is 100% watertight and normals are smooth!
+    const raw = new THREE.IcosahedronGeometry(lb.r, 1);
+    raw.deleteAttribute('normal');
+    raw.deleteAttribute('uv');
+    const g = mergeVertices(raw, 1e-4);
+    raw.dispose();
+    const pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const n = Math.sin(x * 4.7 + li * 1.9) * Math.cos(y * 4.3 + li * 0.7) * Math.sin(z * 5.1 + li * 2.3);
+      const scale = 1.0 + n * 0.14;
+      x = x * scale * (lb.sx || 1) + lb.x;
+      y = y * scale * (lb.sy || 1) + lb.y;
+      z = z * scale * (lb.sz || 1) + lb.z;
+      pos.setXYZ(i, x, y, z);
+    }
+    g.computeVertexNormals();
+    const nonIdx = g.toNonIndexed();
+    g.dispose();
+    if (!nonIdx.attributes.uv) {
+      nonIdx.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nonIdx.attributes.position.count * 2), 2));
+    }
+    parts.push(nonIdx);
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+
+  // Bake inner/lower-crown self-shadowing AO vertex colors
+  const pos = merged.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const h = Math.max(0, Math.min(1, (y + 0.78) / 1.72));
+    const dist = Math.max(0, Math.min(1, Math.hypot(x, y * 0.9, z) / 1.05));
+    const ao = 0.48 + 0.56 * (0.64 * h + 0.36 * dist);
+    colors[i * 3] = Math.min(1.12, ao * (0.93 + 0.14 * h));
+    colors[i * 3 + 1] = Math.min(1.14, ao * (0.98 + 0.08 * h));
+    colors[i * 3 + 2] = Math.min(1.06, ao * (1.03 - 0.12 * h));
+  }
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return merged;
+}
+
+function buildCloudCanopyGeometry() {
+  return buildMultiLobeCanopyGeometry([
+    { x: 0.00, y: 0.32, z: 0.00, r: 0.66, sx: 1.08, sy: 0.92, sz: 1.04 },
+    { x: 0.48, y: -0.02, z: 0.14, r: 0.56, sx: 1.05, sy: 0.86, sz: 1.0 },
+    { x: -0.46, y: 0.02, z: 0.20, r: 0.54, sx: 1.02, sy: 0.88, sz: 1.0 },
+    { x: 0.12, y: -0.08, z: -0.48, r: 0.55, sx: 1.04, sy: 0.84, sz: 1.0 },
+    { x: -0.32, y: -0.10, z: -0.38, r: 0.50, sx: 1.0, sy: 0.82, sz: 1.02 },
+    { x: 0.22, y: -0.14, z: 0.46, r: 0.50, sx: 1.05, sy: 0.80, sz: 0.98 },
+  ]);
+}
+
+function buildShrubClusterGeometry() {
+  return buildMultiLobeCanopyGeometry([
+    { x: 0.00, y: 0.42, z: 0.00, r: 0.54, sx: 1.25, sy: 0.84, sz: 1.05 },
+    { x: 0.46, y: 0.30, z: 0.12, r: 0.40, sx: 1.15, sy: 0.78, sz: 0.98 },
+    { x: -0.44, y: 0.32, z: -0.08, r: 0.42, sx: 1.18, sy: 0.80, sz: 1.02 },
+    { x: 0.04, y: 0.28, z: -0.34, r: 0.38, sx: 1.12, sy: 0.76, sz: 1.00 },
+  ]);
+}
+
+const PALM_LEAN_X = 0.14; // Apex shifts +PALM_LEAN_X * trunkH in local +X before rotation
+
+function buildPalmTrunkGeometry() {
+  const segs = 10;
+  const parts = [];
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs;
+    const t1 = (i + 1) / segs;
+    const tm = (t0 + t1) * 0.5;
+    const rBot = (1.35 * Math.pow(1 - t0, 2) + 0.72 * t0) * 1.08;
+    const rTop = (1.35 * Math.pow(1 - t1, 2) + 0.72 * t1) * 0.94;
+    const x0 = PALM_LEAN_X * t0 * t0;
+    const x1 = PALM_LEAN_X * t1 * t1;
+    const seg = new THREE.CylinderGeometry(rTop, rBot, (t1 - t0) * 1.06, 7, 1);
+    const dx = x1 - x0;
+    const dy = t1 - t0;
+    seg.rotateZ(-Math.atan2(dx, dy));
+    seg.translate((x0 + x1) * 0.5, tm, 0);
+    parts.push(normalizeForMerge(seg));
+    seg.dispose();
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+function buildPalmFrondGeometry() {
+  // Arching V-folded pinnate frond from z=0 (crown apex) to z=1 (drooping tip)
+  const segs = 6;
+  const positions = [];
+  const uvs = [];
+  const colors = [];
+
+  function spine(t) {
+    const z = t;
+    const y = Math.sin(t * Math.PI * 0.78) * 0.30 - t * t * 0.48;
+    const halfW = Math.max(0.016, Math.sin(Math.pow(t, 0.72) * Math.PI) * 0.26);
+    const droop = halfW * 0.34;
+    return { z, y, halfW, droop };
+  }
+
+  function pushTri(a, b, c, tA, tB, tC) {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    uvs.push(0, tA, 1, tB, 0.5, tC);
+    for (const tv of [tA, tB, tC]) {
+      const shade = 0.54 + 0.52 * tv;
+      colors.push(shade * 0.94, shade * 1.04, shade * 0.84);
+    }
+  }
+
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs;
+    const t1 = (i + 1) / segs;
+    const s0 = spine(t0);
+    const s1 = spine(t1);
+    const c0 = [0, s0.y, s0.z];
+    const c1 = [0, s1.y, s1.z];
+    const l0 = [-s0.halfW, s0.y - s0.droop, s0.z];
+    const l1 = [-s1.halfW, s1.y - s1.droop, s1.z];
+    const r0 = [s0.halfW, s0.y - s0.droop, s0.z];
+    const r1 = [s1.halfW, s1.y - s1.droop, s1.z];
+    // Left wing (2 tris)
+    pushTri(c0, l0, l1, t0, t0, t1);
+    pushTri(c0, l1, c1, t0, t1, t1);
+    // Right wing (2 tris)
+    pushTri(c0, r1, r0, t0, t1, t0);
+    pushTri(c0, c1, r1, t0, t1, t1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildGrassTuftGeometry() {
+  // Two crossed tapered curved grass blades (4 tris per blade = 8 tris per tuft)
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const colors = [];
+
+  const cRoot = new THREE.Color('#2d4e21');
+  const cMid = new THREE.Color('#5f943c');
+  const cTip = new THREE.Color('#9fc45b');
+  const tmpN = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0);
+
+  function addBlade(yaw, lean) {
+    const ca = Math.cos(yaw);
+    const sa = Math.sin(yaw);
+    const rot = (lx, ly, lz) => [lx * ca + lz * sa, ly, -lx * sa + lz * ca];
+
+    const h1 = 0.52;
+    const h2 = 1.00;
+    const w0 = 0.14;
+    const w1 = 0.085;
+    const w2 = 0.015;
+    const z1 = lean * 0.12;
+    const z2 = lean * 0.34;
+
+    const p0L = rot(-w0, 0.0, 0.0);
+    const p0R = rot(w0, 0.0, 0.0);
+    const p1L = rot(-w1, h1, z1);
+    const p1R = rot(w1, h1, z1);
+    const p2L = rot(-w2, h2, z2);
+    const p2R = rot(w2, h2, z2);
+
+    // Upward-blended blade normal so grass shades seamlessly with sunlit lawn
+    tmpN.set(-sa, 0.35, -ca).normalize().lerp(up, 0.72).normalize();
+    const nx = tmpN.x; const ny = tmpN.y; const nz = tmpN.z;
+
+    const pushV = (p, u, v, col) => {
+      positions.push(p[0], p[1], p[2]);
+      normals.push(nx, ny, nz);
+      uvs.push(u, v);
+      colors.push(col.r, col.g, col.b);
+    };
+
+    // Lower quad (2 tris)
+    pushV(p0L, 0, 0, cRoot); pushV(p0R, 1, 0, cRoot); pushV(p1R, 1, 0.52, cMid);
+    pushV(p0L, 0, 0, cRoot); pushV(p1R, 1, 0.52, cMid); pushV(p1L, 0, 0.52, cMid);
+    // Upper tapered quad (2 tris)
+    pushV(p1L, 0, 0.52, cMid); pushV(p1R, 1, 0.52, cMid); pushV(p2R, 0.8, 1, cTip);
+    pushV(p1L, 0, 0.52, cMid); pushV(p2R, 0.8, 1, cTip); pushV(p2L, 0.2, 1, cTip);
+  }
+
+  addBlade(0.0, 1.0);
+  addBlade(Math.PI * 0.5, -0.9);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return geo;
+}
+
+// ---------------------------------------------------------------------------
+// Campus lawn & shrub exclusion checks (clear of roads/courts/buildings/spawns)
+// ---------------------------------------------------------------------------
+const CAMPUS_PARTS = FCU_BUILDINGS.flatMap((b) => getFcuBuildingParts(b).map((p) => ({ ...p, id: b.id })));
+
+function nearRect(x, z, cx, cz, w, d, margin) {
+  return Math.abs(x - cx) < w / 2 + margin && Math.abs(z - cz) < d / 2 + margin;
+}
+
+function isLawnClear(x, z, margin, { allowFountainOuter = false, spawnClear = 5.5 } = {}) {
+  if (Math.abs(x) > FCU_BOUNDS.halfX - 6 || Math.abs(z) > FCU_BOUNDS.halfZ - 6) return false;
+  for (let i = 0; i < CAMPUS_PARTS.length; i++) {
+    const p = CAMPUS_PARTS[i];
+    if (nearRect(x, z, p.x, p.z, p.w, p.d, margin)) return false;
+  }
+  // Keep 共善樓 breezeway & plaza completely clear
+  if (x > 116 - margin && x < 264 + margin && z > 42 - margin && z < 66 + margin) return false;
+  for (let i = 0; i < FCU_ROADS.length; i++) {
+    const r = FCU_ROADS[i];
+    if (distanceToRoad(x, z, r) < r.width / 2 + margin) return false;
+  }
+  // Central Park promenade
+  if (Math.abs(x - 324) < 2.6 + margin) return false;
+  if (trackOvalDistance(x, z) < margin + 1.5) return false;
+  const c = FCU_COURTS;
+  if (nearRect(x, z, (c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2, c.x1 - c.x0, c.z1 - c.z0, margin + 1.0)) return false;
+  const pl = FCU_POOL;
+  if (nearRect(x, z, pl.x, pl.z, pl.w + 8.5, pl.d + 8.5, margin)) return false;
+  const g = FCU_GRANDSTAND;
+  if (nearRect(x, z, g.x, g.z, g.depth + 4, g.length + 2, margin)) return false;
+  const fDist = Math.hypot(x - FCU_FOUNTAIN.x, z - FCU_FOUNTAIN.z);
+  if (fDist < (allowFountainOuter ? 16.0 : FCU_FOUNTAIN.plazaR - 1.5) + margin) return false;
+  for (let i = 0; i < FCU_PONDS.length; i++) {
+    const p = FCU_PONDS[i];
+    if (Math.hypot((x - p.x) / (p.rx + margin + 1.2), (z - p.z) / (p.rz + margin + 1.2)) < 1) return false;
+  }
+  for (let i = 0; i < FCU_GATES.length; i++) {
+    const gt = FCU_GATES[i];
+    if (Math.hypot(x - gt.x, z - gt.z) < gt.span * 0.65 + margin) return false;
+  }
+  for (let i = 0; i < FCU_SPAWN_POINTS.length; i++) {
+    const s = FCU_SPAWN_POINTS[i];
+    if (Math.hypot(x - s.position[0], z - s.position[2]) < spawnClear) return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Module-level caches (shared across map switches; never disposed on unmount)
 // ---------------------------------------------------------------------------
 const FCU_GLB_URL = './assets/models/fcu_campus.glb';
+const FCU_GLB_GZ_URL = './assets/models/fcu_campus.glb.gz';
 const SUN_DIST = 280;
 const SHADOW_GRID_STEP = 4;
 
@@ -553,27 +1076,54 @@ function decodeBase64ToArrayBuffer(rawBase64) {
   return bytes.buffer;
 }
 
+function isGzipBytes(bytes) {
+  return bytes && bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+async function decompressGzipBuffer(buf) {
+  if (typeof globalThis.DecompressionStream !== 'function') {
+    throw new Error('DecompressionStream unavailable');
+  }
+  const stream = new Blob([buf]).stream().pipeThrough(new globalThis.DecompressionStream('gzip'));
+  return await new Response(stream).arrayBuffer();
+}
+
 function enhanceGlbMaterials(rootObj) {
   const seen = new Set();
   rootObj.traverse((obj) => {
     if (!obj.isMesh || !obj.material) return;
+    const hasVertexColor = Boolean(obj.geometry && obj.geometry.attributes && obj.geometry.attributes.color);
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const mat of mats) {
-      if (!mat || seen.has(mat)) continue;
+      if (!mat) continue;
+      // Preserve baked vertex AO (COLOR_0) exported on quantized GLBs
+      if (hasVertexColor && !mat.vertexColors) {
+        mat.vertexColors = true;
+      }
+      if (seen.has(mat)) continue;
       seen.add(mat);
       if (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial) continue;
       const name = String(mat.name || '');
-      const isGlassOrWater = /glass|window|curtain|glaz|water|pool/i.test(name)
-        || mat.transparent
-        || (mat.roughness <= 0.35 && mat.metalness >= 0.18);
-      if (isGlassOrWater) {
-        mat.envMapIntensity = Math.max(Number.isFinite(mat.envMapIntensity) ? mat.envMapIntensity : 1, 1.35);
-        mat.needsUpdate = true;
-      } else if (mat.metalness >= 0.45) {
-        mat.envMapIntensity = Math.max(Number.isFinite(mat.envMapIntensity) ? mat.envMapIntensity : 1, 1.15);
-        mat.needsUpdate = true;
+      const variant = matchGlbShaderVariant(name);
+
+      if (variant === 'glass') {
+        mat.roughness = 0.14;
+        mat.metalness = Math.max(mat.metalness || 0, 0.35);
+        mat.envMapIntensity = 1.55;
+      } else if (/water|pool/i.test(name)) {
+        mat.roughness = Math.min(mat.roughness ?? 0.12, 0.10);
+        mat.envMapIntensity = 1.65;
+      } else if (/metal/i.test(name) || mat.metalness >= 0.45) {
+        mat.envMapIntensity = Math.max(Number.isFinite(mat.envMapIntensity) ? mat.envMapIntensity : 1, 1.25);
+      } else if (variant === 'wood') {
+        mat.envMapIntensity = 0.78;
       } else {
-        mat.envMapIntensity = Math.min(Number.isFinite(mat.envMapIntensity) ? mat.envMapIntensity : 1, 0.72);
+        mat.envMapIntensity = Math.min(Number.isFinite(mat.envMapIntensity) ? mat.envMapIntensity : 1, 0.70);
+      }
+
+      if (variant) {
+        patchWorldSpaceMaterial(mat, variant);
+      } else {
         mat.needsUpdate = true;
       }
     }
@@ -589,6 +1139,7 @@ async function fetchGlbArrayBuffer(url) {
     throw new Error(`HTTP ${res.status} loading ${url}`);
   }
   const totalHeader = Number(res.headers && res.headers.get ? res.headers.get('content-length') : 0);
+  let rawBuffer;
   if (res.body && typeof res.body.getReader === 'function' && Number.isFinite(totalHeader) && totalHeader > 0) {
     const reader = res.body.getReader();
     const chunks = [];
@@ -598,7 +1149,7 @@ async function fetchGlbArrayBuffer(url) {
       if (done) break;
       chunks.push(value);
       received += value.byteLength;
-      emitGlbProgress(Math.min(0.85, (received / totalHeader) * 0.85));
+      emitGlbProgress(Math.min(0.82, (received / totalHeader) * 0.82));
     }
     const merged = new Uint8Array(received);
     let offset = 0;
@@ -606,11 +1157,16 @@ async function fetchGlbArrayBuffer(url) {
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return merged.buffer;
+    rawBuffer = merged.buffer;
+  } else {
+    rawBuffer = await res.arrayBuffer();
+    emitGlbProgress(0.82);
   }
-  const buf = await res.arrayBuffer();
-  emitGlbProgress(0.85);
-  return buf;
+  const bytes = new Uint8Array(rawBuffer);
+  if (isGzipBytes(bytes)) {
+    return await decompressGzipBuffer(rawBuffer);
+  }
+  return rawBuffer;
 }
 
 function parseGlbBuffer(buffer) {
@@ -635,13 +1191,27 @@ function loadFcuGlb(onProgress) {
   if (!cachedGlbPromise) {
     cachedGlbPromise = (async () => {
       let buffer;
-      if (typeof globalThis.__FPV_INLINE_GLB__ === 'string' && globalThis.__FPV_INLINE_GLB__.length > 0) {
+      if (typeof globalThis.__FPV_INLINE_GLB_GZ__ === 'string' && globalThis.__FPV_INLINE_GLB_GZ__.length > 0) {
+        emitGlbProgress(0.22);
+        const gzBuf = decodeBase64ToArrayBuffer(globalThis.__FPV_INLINE_GLB_GZ__);
+        emitGlbProgress(0.48);
+        buffer = await decompressGzipBuffer(gzBuf);
+        emitGlbProgress(0.75);
+      } else if (typeof globalThis.__FPV_INLINE_GLB__ === 'string' && globalThis.__FPV_INLINE_GLB__.length > 0) {
         emitGlbProgress(0.25);
         buffer = decodeBase64ToArrayBuffer(globalThis.__FPV_INLINE_GLB__);
         emitGlbProgress(0.65);
       } else {
         emitGlbProgress(0.08);
-        buffer = await fetchGlbArrayBuffer(FCU_GLB_URL);
+        if (typeof globalThis.DecompressionStream === 'function') {
+          try {
+            buffer = await fetchGlbArrayBuffer(FCU_GLB_GZ_URL);
+          } catch {
+            buffer = await fetchGlbArrayBuffer(FCU_GLB_URL);
+          }
+        } else {
+          buffer = await fetchGlbArrayBuffer(FCU_GLB_URL);
+        }
       }
       emitGlbProgress(0.9);
       const gltf = await parseGlbBuffer(buffer);
@@ -718,7 +1288,7 @@ function getOrCreateSkyEnvTexture(renderer, sunDir) {
             col = mix(uHorizonColor, uGroundColor, smoothstep(0.0, -0.35, h));
           }
           float sunAmt = max(dot(d, normalize(uSunDir)), 0.0);
-          col += uWarmGlow * pow(sunAmt, 16.0) * 0.55;
+          col += uWarmGlow * pow(max(sunAmt, 0.0001), 16.0) * 0.55;
           col += vec3(1.0, 0.97, 0.90) * smoothstep(0.996, 0.9995, sunAmt) * 2.2;
           gl_FragColor = vec4(col, 1.0);
         }
@@ -776,7 +1346,6 @@ function collectGlbLayerNodesAndConfigureShadows(glbInstance) {
     } else if (layer === LAYER_DETAIL_T1 || layer === LAYER_CONTEXT_T2) {
       obj.castShadow = false;
       obj.receiveShadow = true;
-      // Only add individual mesh to lowHiddenNodes if no ancestor is already tracked
       let parent = obj.parent;
       let ancestorTracked = false;
       while (parent && parent !== glbInstance) {
@@ -822,6 +1391,7 @@ export function buildFcuScene(scene, {
   let lastShadowX = Number.NaN;
   let lastShadowZ = Number.NaN;
   let lowHiddenGlbNodes = [];
+  const sharedTimeUniform = { value: 0 };
 
   const loadState = {
     loading: false,
@@ -856,22 +1426,29 @@ export function buildFcuScene(scene, {
     scene.environment = envTexture;
   }
 
-  const hemiLight = new THREE.HemisphereLight('#c8e2f8', '#989e84', 1.42);
+  // Balanced lighting for sunlit 3D contrast
+  const hemiLight = new THREE.HemisphereLight('#b8dcff', '#788267', 0.88);
   root.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight('#fff4dc', 2.25);
+  const sunLight = new THREE.DirectionalLight('#fff3d8', 2.85);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.camera.near = 40;
-  sunLight.shadow.camera.far = 620;
-  sunLight.shadow.camera.left = -130;
-  sunLight.shadow.camera.right = 130;
-  sunLight.shadow.camera.top = 130;
-  sunLight.shadow.camera.bottom = -130;
-  sunLight.shadow.bias = -0.0005;
-  sunLight.shadow.normalBias = 0.06;
+  sunLight.shadow.camera.near = 60;
+  sunLight.shadow.camera.far = 520;
+  sunLight.shadow.camera.left = -96;
+  sunLight.shadow.camera.right = 96;
+  sunLight.shadow.camera.top = 96;
+  sunLight.shadow.camera.bottom = -96;
+  sunLight.shadow.bias = -0.00035;
+  sunLight.shadow.normalBias = 0.035;
   root.add(sunLight);
   root.add(sunLight.target);
+
+  // Opposite-azimuth cool sky fill
+  const fillLight = new THREE.DirectionalLight('#9bc2ea', 0.30);
+  fillLight.castShadow = false;
+  fillLight.position.set(-sunDir.x * 220, 140, -sunDir.z * 220);
+  root.add(fillLight);
 
   function updateFocusPosition(pos) {
     if (!pos || pos.length < 3) return;
@@ -901,28 +1478,8 @@ export function buildFcuScene(scene, {
   outerGround.receiveShadow = true;
   root.add(outerGround);
 
-  // Collect bilingual building nameplates independent of GLB vs procedural fallback
-  const labelEntries = [];
-  for (const b of FCU_BUILDINGS) {
-    if (b.label) {
-      labelEntries.push({
-        zh: b.zh,
-        en: b.en,
-        x: b.x,
-        y: b.h + (b.roof === 'vault' ? 7.2 : b.id === 'virtuosi' ? 3.8 : 2.8),
-        z: b.z,
-        accent: b.id === 'virtuosi' ? '#b87d3c' : b.style === 'brick' ? '#9e363c' : b.landmark ? '#2563eb' : '#d98a2b',
-        scale: b.landmark ? 1.3 : 1.0,
-      });
-    }
-  }
-  {
-    const g = FCU_GRANDSTAND;
-    labelEntries.push({ zh: g.zh, en: g.en, x: g.x, y: g.canopyY1 + 2.4, z: g.z, accent: '#2b5f8f', scale: 0.9 });
-  }
-
   // -------------------------------------------------------------------------
-  // Persistent procedural overlays (kept crisp over BOTH GLB & fallback)
+  // Persistent procedural overlays
   // -------------------------------------------------------------------------
   const overlaysGroup = new THREE.Group();
   overlaysGroup.name = 'fcu-overlays';
@@ -932,27 +1489,27 @@ export function buildFcuScene(scene, {
   const lampGlowMat = trackMat(new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: '#fff4cf', emissiveIntensity: 0.65, roughness: 0.25 }));
 
   // 400 m Track & Field markings decal
-  const trackCanvasTex = trackTex(makeTrackTexture());
-  const trackPlaneMat = trackMat(new THREE.MeshStandardMaterial({
-    map: trackCanvasTex,
-    roughness: 0.85,
-    metalness: 0,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  }));
-  const trackPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(FCU_TRACK.widthEW, FCU_TRACK.lengthNS)), trackPlaneMat);
+  const trackPlane = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(FCU_TRACK.widthEW, FCU_TRACK.lengthNS)),
+    trackMat(new THREE.MeshStandardMaterial({
+      map: trackTex(makeTrackTexture()),
+      roughness: 0.85,
+      metalness: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })),
+  );
   trackPlane.rotation.x = -Math.PI / 2;
   trackPlane.position.set(FCU_TRACK.x, 0.06, FCU_TRACK.z);
   trackPlane.receiveShadow = true;
   overlaysGroup.add(trackPlane);
 
   // Courts complex (tennis / basketball / volleyball)
-  const courtsTex = trackTex(makeCourtsTexture());
   const courtsMesh = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(FCU_COURTS.x1 - FCU_COURTS.x0, FCU_COURTS.z1 - FCU_COURTS.z0)),
     trackMat(new THREE.MeshStandardMaterial({
-      map: courtsTex,
+      map: trackTex(makeCourtsTexture()),
       roughness: 0.82,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -969,8 +1526,9 @@ export function buildFcuScene(scene, {
     trackGeo(new THREE.PlaneGeometry(FCU_POOL.w, FCU_POOL.d)),
     trackMat(new THREE.MeshStandardMaterial({
       map: trackTex(makePoolTexture()),
-      roughness: 0.16,
-      metalness: 0.2,
+      roughness: 0.14,
+      metalness: 0.22,
+      envMapIntensity: 1.4,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -982,8 +1540,10 @@ export function buildFcuScene(scene, {
   overlaysGroup.add(poolWater);
 
   // Animated fountain plume at origin plaza
-  const plumeMat = trackMat(new THREE.MeshStandardMaterial({ color: '#e6f6ff', transparent: true, opacity: 0.68, roughness: 0.18 }));
-  const fountainPlume = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.1, 3.2, 12)), plumeMat);
+  const fountainPlume = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(1.1, 3.2, 12)),
+    trackMat(new THREE.MeshStandardMaterial({ color: '#e6f6ff', transparent: true, opacity: 0.68, roughness: 0.18 })),
+  );
   fountainPlume.position.set(FCU_FOUNTAIN.x, FCU_FOUNTAIN.columnH + 1.5, FCU_FOUNTAIN.z);
   overlaysGroup.add(fountainPlume);
 
@@ -991,56 +1551,387 @@ export function buildFcuScene(scene, {
   const labelsGroup = new THREE.Group();
   labelsGroup.name = 'fcu-building-labels';
   labelsGroup.visible = Boolean(labelsVisible);
-  for (const le of labelEntries) {
-    const tex = trackTex(makeNameplateTexture(le.zh, le.en, le.accent));
-    const mat = trackMat(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true, depthWrite: false }));
-    const sprite = new THREE.Sprite(mat);
-    sprite.position.set(le.x, le.y + 1.8, le.z);
-    sprite.scale.set(16 * le.scale, 4 * le.scale, 1);
+  for (const b of FCU_BUILDINGS) {
+    if (!b.label) continue;
+    const accent = b.id === 'virtuosi' ? '#b87d3c' : b.style === 'brick' ? '#9e363c' : b.landmark ? '#2563eb' : '#d98a2b';
+    const scale = b.landmark ? 1.3 : 1.0;
+    const y = b.h + (b.roof === 'vault' ? 7.2 : b.id === 'virtuosi' ? 3.8 : 2.8);
+    const sprite = new THREE.Sprite(trackMat(new THREE.SpriteMaterial({
+      map: trackTex(makeNameplateTexture(b.zh, b.en, accent)),
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    })));
+    sprite.position.set(b.x, y + 1.8, b.z);
+    sprite.scale.set(16 * scale, 4 * scale, 1);
+    labelsGroup.add(sprite);
+  }
+  {
+    const g = FCU_GRANDSTAND;
+    const sprite = new THREE.Sprite(trackMat(new THREE.SpriteMaterial({
+      map: trackTex(makeNameplateTexture(g.zh, g.en, '#2b5f8f')),
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    })));
+    sprite.position.set(g.x, g.canopyY1 + 4.2, g.z);
+    sprite.scale.set(14.4, 3.6, 1);
     labelsGroup.add(sprite);
   }
   overlaysGroup.add(labelsGroup);
 
-  // Instanced Trees (banyans, shade trees, palms)
+  // -------------------------------------------------------------------------
+  // Upgraded Trees: branched trunks, banyan aerial roots, 6-lobe cloud
+  // canopies, true 3D palms with 10 arching fronds, dappled contact shadows
+  // -------------------------------------------------------------------------
   {
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
-    const trunkMat = trackMat(new THREE.MeshStandardMaterial({ color: '#6b533e', roughness: 0.94 }));
-    const leafMat = trackMat(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.88 }));
-
-    const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.75, 1.0, 1, 7));
-    const crownGeo = trackGeo(new THREE.IcosahedronGeometry(1, 1));
-
-    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, FCU_TREES.length);
-    const crownInst = new THREE.InstancedMesh(crownGeo, leafMat, FCU_TREES.length);
-    trunkInst.castShadow = true;
-    crownInst.castShadow = true;
-    crownInst.receiveShadow = true;
-
     const rand = seededRand(909);
+
+    const banyans = [];
+    const broadTrees = [];
+    const palms = [];
+    for (const t of FCU_TREES) {
+      if (t.kind === 'palm') palms.push(t);
+      else {
+        broadTrees.push(t);
+        if (t.kind === 'banyan') banyans.push(t);
+      }
+    }
+
+    const barkTex = trackTex(makeBarkTexture());
+    const trunkMat = trackMat(new THREE.MeshStandardMaterial({ map: barkTex, color: '#e6d8c8', roughness: 0.94, metalness: 0 }));
+    const aerialRootMat = trackMat(new THREE.MeshStandardMaterial({ color: '#917d68', roughness: 0.96, metalness: 0 }));
+
+    const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.84, metalness: 0 }));
+    patchFoliageMaterial(canopyMat, sharedTimeUniform, sunDir, { swayAmp: 0.055, sssStrength: 0.44, key: 'fcu-foliage-canopy' });
+
+    const frondMat = trackMat(new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.78, metalness: 0, side: THREE.DoubleSide }));
+    patchFoliageMaterial(frondMat, sharedTimeUniform, sunDir, { swayAmp: 0.14, sssStrength: 0.56, key: 'fcu-foliage-frond' });
+
+    // 1. Shade & Banyan branched trunks (1 InstancedMesh)
+    if (broadTrees.length > 0) {
+      const bTrunkGeo = trackGeo(buildBranchedTrunkGeometry());
+      const bTrunkInst = new THREE.InstancedMesh(bTrunkGeo, trunkMat, broadTrees.length);
+      bTrunkInst.castShadow = true;
+      bTrunkInst.receiveShadow = true;
+
+      const cloudGeo = trackGeo(buildCloudCanopyGeometry());
+      const crownInst = new THREE.InstancedMesh(cloudGeo, canopyMat, broadTrees.length);
+      crownInst.castShadow = true;
+      crownInst.receiveShadow = true;
+
+      broadTrees.forEach((t, i) => {
+        const trunkYaw = rand() * Math.PI * 2;
+        const visH = Math.max(t.trunkH * 1.15, t.canopyY * 0.94);
+        dummy.position.set(t.x, 0, t.z);
+        dummy.scale.set(t.trunkR, visH, t.trunkR);
+        dummy.rotation.set(0, trunkYaw, 0);
+        dummy.updateMatrix();
+        bTrunkInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(t.x, t.canopyY, t.z);
+        dummy.scale.set(t.canopyR, t.canopyR * t.canopySquash, t.canopyR);
+        dummy.rotation.set((rand() - 0.5) * 0.16, rand() * Math.PI * 2, (rand() - 0.5) * 0.16);
+        dummy.updateMatrix();
+        crownInst.setMatrixAt(i, dummy.matrix);
+
+        if (t.kind === 'banyan') {
+          color.setHex(rand() > 0.5 ? 0x457c3a : 0x3b6e32);
+        } else {
+          const p = rand();
+          color.setHex(p > 0.66 ? 0x629947 : p > 0.33 ? 0x51883f : 0x73a54c);
+        }
+        crownInst.setColorAt(i, color);
+      });
+      bTrunkInst.instanceMatrix.needsUpdate = true;
+      crownInst.instanceMatrix.needsUpdate = true;
+      if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+      overlaysGroup.add(bTrunkInst);
+      overlaysGroup.add(crownInst);
+    }
+
+    // 2. Banyan aerial roots along 榕榕大道 (1 InstancedMesh, clear of road z=75±6.0)
+    if (banyans.length > 0) {
+      const rootMatrices = [];
+      for (const t of banyans) {
+        const roadSide = t.z < 75 ? -1 : 1; // Away from central driving lane
+        const count = 7;
+        for (let k = 0; k < count; k++) {
+          const rDist = 0.85 + rand() * 1.95;
+          // Angle oriented away from road centerline or close alongside trunk
+          const baseAng = roadSide > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+          const ang = baseAng + (rand() - 0.5) * Math.PI * 1.15;
+          let rx = t.x + Math.cos(ang) * rDist;
+          let rz = t.z + Math.sin(ang) * rDist;
+          // Strictly keep central lane (z = 68.6..81.4) clear
+          if (Math.abs(rz - 75) < 6.5) {
+            rz = 75 + roadSide * (6.6 + rand() * 1.4);
+          }
+          const topY = t.canopyY - t.canopyR * t.canopySquash * 0.08;
+          const grounded = k < 3;
+          const botY = grounded ? 0.0 : 2.3 + rand() * 2.4;
+          const h = Math.max(1.2, topY - botY);
+          const rad = grounded ? 0.036 + rand() * 0.032 : 0.018 + rand() * 0.015;
+          dummy.position.set(rx, botY + h * 0.5, rz);
+          dummy.scale.set(rad, h, rad);
+          dummy.rotation.set((rand() - 0.5) * 0.025, 0, (rand() - 0.5) * 0.025);
+          dummy.updateMatrix();
+          rootMatrices.push(dummy.matrix.clone());
+        }
+      }
+      const rootGeo = trackGeo(new THREE.CylinderGeometry(1.0, 0.55, 1, 5));
+      const rootInst = new THREE.InstancedMesh(rootGeo, aerialRootMat, rootMatrices.length);
+      rootInst.castShadow = false;
+      rootInst.receiveShadow = true;
+      for (let i = 0; i < rootMatrices.length; i++) rootInst.setMatrixAt(i, rootMatrices[i]);
+      rootInst.instanceMatrix.needsUpdate = true;
+      overlaysGroup.add(rootInst);
+    }
+
+    // 3. True 3D Tropical Palm Trees: curved ringed trunk + 10 arching pinnate fronds
+    if (palms.length > 0) {
+      const pTrunkGeo = trackGeo(buildPalmTrunkGeometry());
+      const pTrunkInst = new THREE.InstancedMesh(pTrunkGeo, trunkMat, palms.length);
+      pTrunkInst.castShadow = true;
+      pTrunkInst.receiveShadow = true;
+
+      const frondGeo = trackGeo(buildPalmFrondGeometry());
+      const frondsPerPalm = 10;
+      const frondInst = new THREE.InstancedMesh(frondGeo, frondMat, palms.length * frondsPerPalm);
+      frondInst.castShadow = true;
+      frondInst.receiveShadow = true;
+
+      let fi = 0;
+      palms.forEach((t, i) => {
+        const yaw = rand() * Math.PI * 2;
+        const pH = t.canopyY - 0.1;
+        const rBase = Math.max(0.24, t.trunkR * 1.12);
+        dummy.position.set(t.x, 0, t.z);
+        dummy.scale.set(rBase, pH, rBase);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.updateMatrix();
+        pTrunkInst.setMatrixAt(i, dummy.matrix);
+
+        // Exact curved apex position matching PALM_LEAN_X * t^2
+        const leanWorld = PALM_LEAN_X * rBase;
+        const apexX = t.x + Math.cos(yaw) * leanWorld;
+        const apexZ = t.z - Math.sin(yaw) * leanWorld;
+        const apexY = pH;
+
+        for (let k = 0; k < frondsPerPalm; k++) {
+          const upperTier = k < 4;
+          const fYaw = yaw + (k / (upperTier ? 4 : 6)) * Math.PI * 2 + (upperTier ? 0.35 : 0) + (rand() - 0.5) * 0.28;
+          const fPitch = upperTier ? -0.45 - rand() * 0.22 : -0.05 + rand() * 0.28;
+          const fLen = t.canopyR * (upperTier ? 0.88 : 1.08) * (0.92 + rand() * 0.18);
+          dummy.position.set(apexX, apexY + (upperTier ? 0.18 : 0.0), apexZ);
+          dummy.scale.set(fLen * 0.92, fLen * 0.85, fLen);
+          dummy.rotation.order = 'YXZ';
+          dummy.rotation.set(fPitch, fYaw, (rand() - 0.5) * 0.14);
+          dummy.updateMatrix();
+          frondInst.setMatrixAt(fi, dummy.matrix);
+          color.setHex(upperTier ? 0x6ea345 : rand() > 0.5 ? 0x568b38 : 0x4c7e31);
+          frondInst.setColorAt(fi, color);
+          fi++;
+        }
+        dummy.rotation.order = 'XYZ';
+      });
+      pTrunkInst.instanceMatrix.needsUpdate = true;
+      frondInst.instanceMatrix.needsUpdate = true;
+      if (frondInst.instanceColor) frondInst.instanceColor.needsUpdate = true;
+      overlaysGroup.add(pTrunkInst);
+      overlaysGroup.add(frondInst);
+    }
+
+    // 4. Dappled canopy ground contact shadows (1 InstancedMesh)
+    const shadowDiscGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
+    shadowDiscGeo.rotateX(-Math.PI / 2);
+    const shadowDiscMat = trackMat(new THREE.MeshBasicMaterial({
+      map: trackTex(makeCanopyShadowTexture()),
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    }));
+    const shadowInst = new THREE.InstancedMesh(shadowDiscGeo, shadowDiscMat, FCU_TREES.length);
     FCU_TREES.forEach((t, i) => {
-      dummy.position.set(t.x, t.trunkH / 2, t.z);
-      dummy.scale.set(t.trunkR, t.trunkH, t.trunkR);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      const sz = t.canopyR * (t.kind === 'palm' ? 1.55 : 2.15);
+      dummy.position.set(
+        t.x - sunDir.x * 0.12 * t.canopyY,
+        0.042,
+        t.z - sunDir.z * 0.12 * t.canopyY,
+      );
+      dummy.scale.set(sz, 1, sz);
+      dummy.rotation.set(0, (i * 1.13) % (Math.PI * 2), 0);
       dummy.updateMatrix();
-      trunkInst.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.canopyY, t.z);
-      dummy.scale.set(t.canopyR, t.canopyR * t.canopySquash, t.canopyR);
-      dummy.rotation.set(rand() * 0.2, rand() * Math.PI * 2, rand() * 0.2);
-      dummy.updateMatrix();
-      crownInst.setMatrixAt(i, dummy.matrix);
-
-      if (t.kind === 'banyan') color.setHex(rand() > 0.5 ? 0x4d8242 : 0x407036);
-      else if (t.kind === 'palm') color.setHex(rand() > 0.5 ? 0x629043 : 0x55823b);
-      else color.setHex(rand() > 0.5 ? 0x5a8d48 : 0x6ea04e);
-      crownInst.setColorAt(i, color);
+      shadowInst.setMatrixAt(i, dummy.matrix);
     });
-    trunkInst.instanceMatrix.needsUpdate = true;
-    crownInst.instanceMatrix.needsUpdate = true;
-    if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
-    overlaysGroup.add(trunkInst);
-    overlaysGroup.add(crownInst);
+    shadowInst.instanceMatrix.needsUpdate = true;
+    overlaysGroup.add(shadowInst);
+  }
+
+  // -------------------------------------------------------------------------
+  // Instanced 3D Cross-Blade Grass Tufts (~4,500, 1 draw call, quality-scaled)
+  // -------------------------------------------------------------------------
+  let grassInst = null;
+  let grassTotalCount = 0;
+  {
+    const targetGrass = 4500;
+    const rand = seededRand(202607);
+    const placements = [];
+    const tint = new THREE.Color();
+
+    let attempts = 0;
+    while (placements.length < targetGrass && attempts < 26000) {
+      attempts++;
+      let x; let z;
+      const mode = rand();
+      if (mode < 0.35) {
+        // Cluster around existing lawn trees for lush tree-base turf
+        const t = FCU_TREES[Math.floor(rand() * FCU_TREES.length)];
+        const ang = rand() * Math.PI * 2;
+        const rad = t.trunkR * 1.4 + rand() * (t.canopyR * 0.9 + 2.8);
+        x = t.x + Math.cos(ang) * rad;
+        z = t.z + Math.sin(ang) * rad;
+      } else if (mode < 0.52) {
+        // Central Park & Xuesi Garden lawns
+        const gd = FCU_GARDENS[rand() < 0.22 ? 0 : 1];
+        x = gd.x + (rand() - 0.5) * gd.w;
+        z = gd.z + (rand() - 0.5) * gd.d;
+      } else {
+        // Open campus lawns
+        x = -152 + rand() * 422;
+        z = -286 + rand() * 498;
+      }
+      if (!isLawnClear(x, z, 0.7, { allowFountainOuter: false, spawnClear: 6.0 })) continue;
+      placements.push({
+        x,
+        z,
+        yaw: rand() * Math.PI * 2,
+        w: 0.44 + rand() * 0.38,
+        h: 0.28 + rand() * 0.30,
+        tint: 0.86 + rand() * 0.28,
+        warm: rand(),
+      });
+    }
+
+    grassTotalCount = placements.length;
+    if (grassTotalCount > 0) {
+      const grassGeo = trackGeo(buildGrassTuftGeometry());
+      const grassMat = trackMat(new THREE.MeshStandardMaterial({
+        color: '#ffffff',
+        vertexColors: true,
+        roughness: 0.88,
+        metalness: 0,
+        side: THREE.DoubleSide,
+      }));
+      patchGrassTuftMaterial(grassMat, sharedTimeUniform);
+
+      grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassTotalCount);
+      grassInst.castShadow = false;
+      grassInst.receiveShadow = true;
+
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < grassTotalCount; i++) {
+        const p = placements[i];
+        dummy.position.set(p.x, 0.0, p.z);
+        dummy.scale.set(p.w, p.h, p.w);
+        dummy.rotation.set(0, p.yaw, 0);
+        dummy.updateMatrix();
+        grassInst.setMatrixAt(i, dummy.matrix);
+        tint.setRGB(p.tint * (0.94 + 0.14 * p.warm), p.tint * (0.98 + 0.04 * p.warm), p.tint * (0.86 - 0.10 * p.warm));
+        grassInst.setColorAt(i, tint);
+      }
+      grassInst.instanceMatrix.needsUpdate = true;
+      if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+      overlaysGroup.add(grassInst);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Instanced Ornamental Shrubs / Hedges (1 draw call, hidden on low)
+  // -------------------------------------------------------------------------
+  let shrubInst = null;
+  {
+    const rand = seededRand(55123);
+    const spots = [];
+    const pushIfClear = (x, z, sx, sy, sz, minMargin = 0.6, allowFountainOuter = false) => {
+      if (!isLawnClear(x, z, minMargin, { allowFountainOuter, spawnClear: 9.5 })) return;
+      spots.push({ x, z, sx, sy, sz, yaw: rand() * Math.PI * 2, shade: rand() });
+    };
+
+    // 1. 榕榕大道 flanking hedge strips between banyan trees
+    for (let x = -124; x <= 24; x += 4.75) {
+      for (const side of [-1, 1]) {
+        const sx = x + (rand() - 0.5) * 0.6;
+        const sz = 75 + side * (9.2 + (rand() - 0.5) * 0.6);
+        if (Math.abs(sz - 75) < 7.8) continue;
+        // Skip right next to banyan trunks
+        if (FCU_TREES.some((t) => t.kind === 'banyan' && Math.hypot(t.x - sx, t.z - sz) < 1.8)) continue;
+        pushIfClear(sx, sz, 1.5 + rand() * 0.55, 0.78 + rand() * 0.32, 1.15 + rand() * 0.35, 0.5);
+      }
+    }
+
+    // 2. Framing 噴水池廣場 outer rim (clear of walkways & fountain spawn)
+    for (let i = 0; i < 28; i++) {
+      const ang = (i / 28) * Math.PI * 2;
+      const rad = 19.5 + (rand() - 0.5) * 2.0;
+      const sx = FCU_FOUNTAIN.x + Math.cos(ang) * rad;
+      const sz = FCU_FOUNTAIN.z + Math.sin(ang) * rad;
+      pushIfClear(sx, sz, 1.35 + rand() * 0.5, 0.75 + rand() * 0.32, 1.2 + rand() * 0.4, 0.8, true);
+    }
+
+    // 3. Around 春雨塘 & 學思園 pond banks
+    for (const pd of FCU_PONDS) {
+      const count = 16;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2 + rand() * 0.18;
+        if (i % 4 === 0) continue; // natural viewing openings
+        const sx = pd.x + Math.cos(ang) * (pd.rx + 2.4 + rand() * 1.1);
+        const sz = pd.z + Math.sin(ang) * (pd.rz + 2.4 + rand() * 1.1);
+        pushIfClear(sx, sz, 1.25 + rand() * 0.65, 0.72 + rand() * 0.42, 1.15 + rand() * 0.45, 0.4);
+      }
+    }
+
+    // 4. Flanking major building fronts/corners
+    for (const b of FCU_BUILDINGS) {
+      if (b.id === 'virtuosi' || b.id === 'guesthouse' || b.id === 'garage') continue;
+      for (const sideZ of [-1, 1]) {
+        const sz = b.z + sideZ * (b.d * 0.5 + 2.8);
+        for (const fracX of [-0.36, -0.18, 0.18, 0.36]) {
+          const sx = b.x + b.w * fracX + (rand() - 0.5) * 1.2;
+          pushIfClear(sx, sz, 1.45 + rand() * 0.5, 0.82 + rand() * 0.30, 1.15 + rand() * 0.35, 0.9);
+        }
+      }
+    }
+
+    if (spots.length > 0) {
+      const shrubGeo = trackGeo(buildShrubClusterGeometry());
+      const shrubMat = trackMat(new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.86, metalness: 0 }));
+      patchFoliageMaterial(shrubMat, sharedTimeUniform, sunDir, { swayAmp: 0.03, sssStrength: 0.36, key: 'fcu-foliage-shrub' });
+
+      shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, spots.length);
+      shrubInst.castShadow = true;
+      shrubInst.receiveShadow = true;
+
+      const dummy = new THREE.Object3D();
+      const tint = new THREE.Color();
+      spots.forEach((s, i) => {
+        dummy.position.set(s.x, 0.0, s.z);
+        dummy.scale.set(s.sx, s.sy, s.sz);
+        dummy.rotation.set(0, s.yaw, 0);
+        dummy.updateMatrix();
+        shrubInst.setMatrixAt(i, dummy.matrix);
+        tint.setHex(s.shade > 0.66 ? 0x4b873c : s.shade > 0.33 ? 0x3f7835 : 0x5d9442);
+        shrubInst.setColorAt(i, tint);
+      });
+      shrubInst.instanceMatrix.needsUpdate = true;
+      if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
+      overlaysGroup.add(shrubInst);
+    }
   }
 
   // Instanced Street Lamps
@@ -1086,379 +1977,27 @@ export function buildFcuScene(scene, {
   root.add(hillsGroup);
 
   // -------------------------------------------------------------------------
-  // Procedural fallback massing (only built when GLB is not yet cached;
-  // hidden & detached immediately once GLB attaches to prevent overlap)
+  // Lightweight sunlit lawn placeholder while compressed GLB loads/parses
   // -------------------------------------------------------------------------
-  let fallbackGroup = null;
-  function buildProceduralFallbackGroup() {
-    const fb = new THREE.Group();
-    fb.name = 'fcu-procedural-fallback';
-
-    const groundTex = trackTex(makeGroundTexture());
-    const campusGroundMat = trackMat(new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.94, metalness: 0 }));
-    const campusGround = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(FCU_BOUNDS.halfX * 2, FCU_BOUNDS.halfZ * 2)), campusGroundMat);
-    campusGround.rotation.x = -Math.PI / 2;
-    campusGround.receiveShadow = true;
-    fb.add(campusGround);
-
-    const roadMat = trackMat(new THREE.MeshStandardMaterial({ color: '#474c54', roughness: 0.9, metalness: 0.02 }));
-    const avenueMat = trackMat(new THREE.MeshStandardMaterial({ color: '#9c9282', roughness: 0.88, metalness: 0 }));
-    const walkMat = trackMat(new THREE.MeshStandardMaterial({ color: '#cfc6b5', roughness: 0.88, metalness: 0 }));
-    const stripeMat = trackMat(new THREE.MeshBasicMaterial({ color: '#f1f5f9', transparent: true, opacity: 0.6 }));
-
-    for (const r of FCU_ROADS) {
-      const dx = r.x1 - r.x0;
-      const dz = r.z1 - r.z0;
-      const len = Math.hypot(dx, dz);
-      const angle = Math.atan2(dx, dz);
-      const mat = r.kind === 'road' ? roadMat : r.kind === 'avenue' ? avenueMat : walkMat;
-      const y = r.kind === 'road' ? 0.02 : r.kind === 'avenue' ? 0.035 : 0.04;
-      const mesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(r.width, 0.02, len)), mat);
-      mesh.position.set((r.x0 + r.x1) / 2, y, (r.z0 + r.z1) / 2);
-      mesh.rotation.y = angle;
-      mesh.receiveShadow = true;
-      fb.add(mesh);
-
-      if (r.kind === 'road' && len > 40) {
-        const dashCount = Math.floor(len / 14);
-        const dashGeo = trackGeo(new THREE.PlaneGeometry(0.28, 5.5));
-        dashGeo.rotateX(-Math.PI / 2);
-        const dashes = new THREE.InstancedMesh(dashGeo, stripeMat, dashCount);
-        const dummy = new THREE.Object3D();
-        const ux = dx / len;
-        const uz = dz / len;
-        for (let i = 0; i < dashCount; i++) {
-          const s = 7 + i * 14;
-          dummy.position.set(r.x0 + ux * s, y + 0.015, r.z0 + uz * s);
-          dummy.rotation.set(0, angle, 0);
-          dummy.updateMatrix();
-          dashes.setMatrixAt(i, dummy.matrix);
-        }
-        dashes.instanceMatrix.needsUpdate = true;
-        fb.add(dashes);
-      }
-    }
-
-    const parkMat = trackMat(new THREE.MeshStandardMaterial({ color: '#567f44', roughness: 0.94 }));
-    for (const gd of FCU_GARDENS) {
-      const patch = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(gd.w, gd.d)), parkMat);
-      patch.rotation.x = -Math.PI / 2;
-      patch.position.set(gd.x, 0.015, gd.z);
-      patch.receiveShadow = true;
-      fb.add(patch);
-    }
-    const cpPath = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(4.5, 680)), walkMat);
-    cpPath.rotation.x = -Math.PI / 2;
-    cpPath.position.set(324, 0.03, 0);
-    cpPath.receiveShadow = true;
-    fb.add(cpPath);
-
-    const boundLineMat = trackMat(new THREE.MeshBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.28 }));
-    const bN = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(FCU_BOUNDS.halfX * 2, 0.6)), boundLineMat);
-    bN.rotation.x = -Math.PI / 2; bN.position.set(0, 0.05, -FCU_BOUNDS.halfZ + 1); fb.add(bN);
-    const bS = bN.clone(); bS.position.z = FCU_BOUNDS.halfZ - 1; fb.add(bS);
-    const bE = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.6, FCU_BOUNDS.halfZ * 2)), boundLineMat);
-    bE.rotation.x = -Math.PI / 2; bE.position.set(FCU_BOUNDS.halfX - 1, 0.05, 0); fb.add(bE);
-    const bW = bE.clone(); bW.position.x = -FCU_BOUNDS.halfX + 1; fb.add(bW);
-
-    // Fountain plaza basin + ponds
-    const plazaDisc = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(FCU_FOUNTAIN.plazaR, FCU_FOUNTAIN.plazaR, 0.05, 40)), walkMat);
-    plazaDisc.position.set(FCU_FOUNTAIN.x, 0.025, FCU_FOUNTAIN.z);
-    plazaDisc.receiveShadow = true;
-    fb.add(plazaDisc);
-
-    const stoneMat = trackMat(new THREE.MeshStandardMaterial({ color: '#c8c4ba', roughness: 0.82 }));
-    const waterMat = trackMat(new THREE.MeshStandardMaterial({ color: '#398ca8', roughness: 0.14, metalness: 0.25 }));
-
-    const basinOuter = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(FCU_FOUNTAIN.basinR, FCU_FOUNTAIN.basinR + 0.3, FCU_FOUNTAIN.basinH, 32)), stoneMat);
-    basinOuter.position.set(FCU_FOUNTAIN.x, FCU_FOUNTAIN.basinH / 2, FCU_FOUNTAIN.z);
-    basinOuter.castShadow = true; basinOuter.receiveShadow = true;
-    fb.add(basinOuter);
-
-    const basinWater = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(FCU_FOUNTAIN.basinR - 0.55, FCU_FOUNTAIN.basinR - 0.55, 0.08, 32)), waterMat);
-    basinWater.position.set(FCU_FOUNTAIN.x, FCU_FOUNTAIN.basinH + 0.01, FCU_FOUNTAIN.z);
-    fb.add(basinWater);
-
-    const fCol = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(FCU_FOUNTAIN.columnR * 0.7, FCU_FOUNTAIN.columnR, FCU_FOUNTAIN.columnH, 16)), stoneMat);
-    fCol.position.set(FCU_FOUNTAIN.x, FCU_FOUNTAIN.columnH / 2, FCU_FOUNTAIN.z);
-    fCol.castShadow = true;
-    fb.add(fCol);
-
-    const pondBankMat = trackMat(new THREE.MeshStandardMaterial({ color: '#9c937f', roughness: 0.9 }));
-    for (const pd of FCU_PONDS) {
-      const bank = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1, 1, 0.08, 24)), pondBankMat);
-      bank.scale.set(pd.rx + 1.4, 1, pd.rz + 1.4);
-      bank.position.set(pd.x, 0.04, pd.z);
-      bank.receiveShadow = true;
-      fb.add(bank);
-      const water = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1, 1, 0.1, 24)), waterMat);
-      water.scale.set(pd.rx, 1, pd.rz);
-      water.position.set(pd.x, 0.055, pd.z);
-      fb.add(water);
-    }
-
-    // Facade materials & buildings
-    const styleKeys = ['white', 'tile', 'brick', 'glass', 'concrete', 'sport', 'wood', 'city'];
-    const baseFacadeTex = {};
-    for (const k of styleKeys) baseFacadeTex[k] = trackTex(makeFacadeTexture(k));
-
-    const flatRoofMat = trackMat(new THREE.MeshStandardMaterial({ color: '#959ba0', roughness: 0.92 }));
-    const brickRoofMat = trackMat(new THREE.MeshStandardMaterial({ color: '#84595a', roughness: 0.9 }));
-    const sportRoofMat = trackMat(new THREE.MeshStandardMaterial({ color: '#4c6d87', roughness: 0.65, metalness: 0.25 }));
-    const woodEaveMat = trackMat(new THREE.MeshStandardMaterial({
-      map: trackTex(makeWoodSlatTexture()),
-      emissive: '#593b1c',
-      emissiveIntensity: 0.24,
-      roughness: 0.72,
-      metalness: 0.04,
-    }));
-    const greenRoofMat = trackMat(new THREE.MeshStandardMaterial({ map: trackTex(makeGreenRoofTexture()), roughness: 0.9, metalness: 0 }));
-    const parapetMat = trackMat(new THREE.MeshStandardMaterial({ color: '#dad6cc', roughness: 0.85 }));
-
-    function makeSideMat(style, spanM, heightM) {
-      const tex = baseFacadeTex[style] || baseFacadeTex.concrete;
-      const cloned = tex.clone();
-      cloned.needsUpdate = true;
-      cloned.repeat.set(Math.max(1, spanM / 14), Math.max(1, heightM / 13));
-      trackTex(cloned);
-      return trackMat(new THREE.MeshStandardMaterial({
-        map: cloned,
-        roughness: style === 'glass' ? 0.28 : 0.78,
-        metalness: style === 'glass' ? 0.42 : 0.05,
-      }));
-    }
-
-    const rooftopProps = [];
-    for (const b of FCU_BUILDINGS) {
-      const parts = getFcuBuildingParts(b);
-      for (const p of parts) {
-        const h = p.y1 - p.y0;
-        if (p.style === 'eave') {
-          const topMat = b.roof === 'green' ? greenRoofMat : woodEaveMat;
-          const geo = trackGeo(new THREE.BoxGeometry(p.w, h, p.d));
-          const mesh = new THREE.Mesh(geo, [woodEaveMat, woodEaveMat, topMat, woodEaveMat, woodEaveMat, woodEaveMat]);
-          mesh.position.set(p.x, p.y0 + h / 2, p.z);
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          fb.add(mesh);
-          continue;
-        }
-
-        const sideX = makeSideMat(p.style, p.d, h);
-        const sideZ = makeSideMat(p.style, p.w, h);
-        const rMat = b.roof === 'green' ? greenRoofMat : b.style === 'brick' ? brickRoofMat : b.style === 'sport' ? sportRoofMat : flatRoofMat;
-        const geo = trackGeo(new THREE.BoxGeometry(p.w, h, p.d));
-        const mesh = new THREE.Mesh(geo, [sideX, sideX, rMat, flatRoofMat, sideZ, sideZ]);
-        mesh.position.set(p.x, p.y0 + h / 2, p.z);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        fb.add(mesh);
-
-        if (b.roof === 'flat' && h > 8) {
-          const cap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(p.w + 0.5, 0.5, p.d + 0.5)), parapetMat);
-          cap.position.set(p.x, p.y1 + 0.25, p.z);
-          fb.add(cap);
-          if (p.w >= 24 && p.d >= 16) {
-            rooftopProps.push({ x: p.x - p.w * 0.18, y: p.y1 + 1.1, z: p.z, sx: 4.5, sy: 2.2, sz: 4.2 });
-            if (p.w >= 42) {
-              rooftopProps.push({ x: p.x + p.w * 0.22, y: p.y1 + 0.75, z: p.z - p.d * 0.18, sx: 3.0, sy: 1.5, sz: 2.4 });
-            }
-          }
-        }
-      }
-
-      if (b.roof === 'vault') {
-        const vaultGeo = trackGeo(new THREE.CylinderGeometry(b.d / 2, b.d / 2, b.w - 2, 20, 1, false, 0, Math.PI));
-        vaultGeo.rotateZ(Math.PI / 2);
-        vaultGeo.scale(1, 0.26, 1);
-        const vault = new THREE.Mesh(vaultGeo, sportRoofMat);
-        vault.position.set(b.x, b.h - 0.1, b.z);
-        vault.castShadow = true; vault.receiveShadow = true;
-        fb.add(vault);
-      }
-
-      if (b.id === 'virtuosi') {
-        const rafterGeo = trackGeo(new THREE.BoxGeometry(0.45, 0.35, 19.2));
-        const rafterCount = 24;
-        const rafters = new THREE.InstancedMesh(rafterGeo, woodEaveMat, rafterCount);
-        const dummy = new THREE.Object3D();
-        for (let i = 0; i < rafterCount; i++) {
-          const rx = 123 + (i / (rafterCount - 1)) * 134;
-          dummy.position.set(rx, 8.05, 54);
-          dummy.rotation.set(0, 0, 0);
-          dummy.updateMatrix();
-          rafters.setMatrixAt(i, dummy.matrix);
-        }
-        rafters.instanceMatrix.needsUpdate = true;
-        fb.add(rafters);
-
-        const colGeo = trackGeo(new THREE.BoxGeometry(0.6, 8.2, 0.6));
-        const colPositions = [];
-        for (let cx = 123; cx <= 257; cx += 13.4) {
-          colPositions.push([cx, 45.3], [cx, 62.7]);
-        }
-        const cols = new THREE.InstancedMesh(colGeo, woodEaveMat, colPositions.length);
-        colPositions.forEach(([cx, cz], idx) => {
-          dummy.position.set(cx, 4.1, cz);
-          dummy.rotation.set(0, 0, 0);
-          dummy.updateMatrix();
-          cols.setMatrixAt(idx, dummy.matrix);
-        });
-        cols.instanceMatrix.needsUpdate = true;
-        fb.add(cols);
-
-        const finGeo = trackGeo(new THREE.BoxGeometry(0.3, 1.4, 0.55));
-        const finCount = 96;
-        const fins = new THREE.InstancedMesh(finGeo, woodEaveMat, finCount);
-        let fi = 0;
-        for (const fz of [21.3, 46.7, 61.3, 86.7]) {
-          for (let i = 0; i < 24; i++) {
-            const fx = 121 + (i / 23) * 138;
-            dummy.position.set(fx, 11.4, fz);
-            dummy.rotation.set(0, 0, 0);
-            dummy.updateMatrix();
-            fins.setMatrixAt(fi++, dummy.matrix);
-          }
-        }
-        fins.instanceMatrix.needsUpdate = true;
-        fb.add(fins);
-      }
-    }
-
-    if (rooftopProps.length > 0) {
-      const propGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
-      const propMat = trackMat(new THREE.MeshStandardMaterial({ color: '#7c848c', roughness: 0.78 }));
-      const propInst = new THREE.InstancedMesh(propGeo, propMat, rooftopProps.length);
-      const dummy = new THREE.Object3D();
-      rooftopProps.forEach((rp, i) => {
-        dummy.position.set(rp.x, rp.y, rp.z);
-        dummy.scale.set(rp.sx, rp.sy, rp.sz);
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        propInst.setMatrixAt(i, dummy.matrix);
-      });
-      propInst.instanceMatrix.needsUpdate = true;
-      fb.add(propInst);
-    }
-
-    // Grandstand fallback
-    {
-      const g = FCU_GRANDSTAND;
-      const back = g.x - g.depth / 2;
-      const front = g.x + g.depth / 2;
-      const tierD = g.depth / (g.tiers + 1);
-      const standMat = trackMat(new THREE.MeshStandardMaterial({ color: '#c9c6be', roughness: 0.86 }));
-      const seatMat = trackMat(new THREE.MeshStandardMaterial({ color: '#2b5f8f', roughness: 0.65 }));
-      for (let k = 0; k < g.tiers; k++) {
-        const tx0 = back;
-        const tx1 = front - tierD * (k + 1);
-        const top = g.tierRise * (k + 1);
-        const tier = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(tx1 - tx0, top, g.length)), k % 2 === 0 ? standMat : seatMat);
-        tier.position.set((tx0 + tx1) / 2, top / 2, g.z);
-        tier.castShadow = true; tier.receiveShadow = true;
-        fb.add(tier);
-      }
-      const wall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.6, g.canopyY0, g.length)), standMat);
-      wall.position.set(back + 0.3, g.canopyY0 / 2, g.z);
-      wall.castShadow = true; wall.receiveShadow = true;
-      fb.add(wall);
-      const cx0 = back;
-      const cx1 = front + g.canopyOverhang;
-      const canopyMat = trackMat(new THREE.MeshStandardMaterial({ color: '#39556d', roughness: 0.5, metalness: 0.3 }));
-      const canopy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(cx1 - cx0, g.canopyY1 - g.canopyY0, g.length + 2)), canopyMat);
-      canopy.position.set((cx0 + cx1) / 2, (g.canopyY0 + g.canopyY1) / 2, g.z);
-      canopy.castShadow = true; canopy.receiveShadow = true;
-      fb.add(canopy);
-    }
-
-    // Floodlight towers fallback
-    const mastMat = trackMat(new THREE.MeshStandardMaterial({ color: '#9ca4ad', roughness: 0.45, metalness: 0.6 }));
-    for (const f of FCU_FLOODLIGHTS) {
-      const mast = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.52, f.h, 10)), mastMat);
-      mast.position.set(f.x, f.h / 2, f.z);
-      mast.castShadow = true;
-      fb.add(mast);
-      const head = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.2, 3.2, 1.0)), darkSteelMat);
-      head.position.set(f.x, f.h + 1.6, f.z);
-      head.lookAt(FCU_TRACK.x, f.h + 1.6, FCU_TRACK.z);
-      fb.add(head);
-      const face = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(4.6, 2.5)), lampGlowMat);
-      face.position.set(0, 0, 0.52);
-      head.add(face);
-    }
-
-    // Pool deck fallback
-    const poolDeck = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(FCU_POOL.w + 8, 0.14, FCU_POOL.d + 8)),
-      trackMat(new THREE.MeshStandardMaterial({ color: '#d0d6db', roughness: 0.82 })),
+  let placeholderGroup = null;
+  function buildPlaceholderGroup() {
+    const ph = new THREE.Group();
+    ph.name = 'fcu-lawn-placeholder';
+    const lawn = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(FCU_BOUNDS.halfX * 2, FCU_BOUNDS.halfZ * 2)),
+      trackMat(new THREE.MeshStandardMaterial({ color: '#6b8e50', roughness: 0.94, metalness: 0 })),
     );
-    poolDeck.position.set(FCU_POOL.x, 0.07, FCU_POOL.z);
-    poolDeck.receiveShadow = true;
-    fb.add(poolDeck);
-
-    // Campus gates fallback
-    const gatePillarMat = trackMat(new THREE.MeshStandardMaterial({ color: '#d9d3c7', roughness: 0.78 }));
-    const gateAccentMat = trackMat(new THREE.MeshStandardMaterial({ color: '#7d2e33', roughness: 0.65 }));
-    for (const gt of FCU_GATES) {
-      const grp = new THREE.Group();
-      grp.position.set(gt.x, 0, gt.z);
-      grp.rotation.y = (gt.yawDeg * Math.PI) / 180;
-      const off = gt.span / 2 + gt.pillar / 2;
-      for (const side of [-1, 1]) {
-        const p = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(gt.pillar, gt.h, gt.pillar)), gatePillarMat);
-        p.position.set(side * off, gt.h / 2, 0);
-        p.castShadow = true; p.receiveShadow = true;
-        grp.add(p);
-      }
-      const beam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(off * 2 + gt.pillar, gt.beamH, gt.pillar * 0.9)), gateAccentMat);
-      beam.position.set(0, gt.h - gt.beamH / 2, 0);
-      beam.castShadow = true; beam.receiveShadow = true;
-      grp.add(beam);
-      const signTex = trackTex(makeNameplateTexture(gt.zh, gt.en, '#c84b31'));
-      const signMat = trackMat(new THREE.MeshBasicMaterial({ map: signTex }));
-      const signGeo = trackGeo(new THREE.PlaneGeometry(Math.min(10, gt.span * 0.7), Math.min(2.5, gt.beamH * 1.15)));
-      for (const faceZ of [1, -1]) {
-        const sign = new THREE.Mesh(signGeo, signMat);
-        sign.position.set(0, gt.h - gt.beamH / 2, faceZ * (gt.pillar * 0.45 + 0.06));
-        if (faceZ < 0) sign.rotation.y = Math.PI;
-        grp.add(sign);
-      }
-      fb.add(grp);
-    }
-
-    // Surrounding Xitun city blocks fallback
-    if (FCU_CITY_BLOCKS.length > 0) {
-      const dummy = new THREE.Object3D();
-      const color = new THREE.Color();
-      const citySideMat = trackMat(new THREE.MeshStandardMaterial({
-        map: baseFacadeTex.city,
-        roughness: 0.85,
-        metalness: 0.04,
-        color: '#ffffff',
-      }));
-      const blockGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
-      const cityInst = new THREE.InstancedMesh(blockGeo, [
-        citySideMat, citySideMat, flatRoofMat, flatRoofMat, citySideMat, citySideMat,
-      ], FCU_CITY_BLOCKS.length);
-      cityInst.castShadow = false;
-      cityInst.receiveShadow = true;
-
-      const palette = [0xdcd7cd, 0xcfd4d8, 0xd8cec2, 0xc6cfd6, 0xe0dad0];
-      FCU_CITY_BLOCKS.forEach((cb, i) => {
-        dummy.position.set(cb.x, cb.h / 2, cb.z);
-        dummy.scale.set(cb.w, cb.h, cb.d);
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        cityInst.setMatrixAt(i, dummy.matrix);
-        color.setHex(palette[Math.floor(cb.tint * palette.length) % palette.length]);
-        cityInst.setColorAt(i, color);
-      });
-      cityInst.instanceMatrix.needsUpdate = true;
-      if (cityInst.instanceColor) cityInst.instanceColor.needsUpdate = true;
-      fb.add(cityInst);
-    }
-
-    return fb;
+    lawn.rotation.x = -Math.PI / 2;
+    lawn.receiveShadow = true;
+    ph.add(lawn);
+    const plaza = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(FCU_FOUNTAIN.plazaR, FCU_FOUNTAIN.plazaR, 0.04, 32)),
+      trackMat(new THREE.MeshStandardMaterial({ color: '#cfc6b5', roughness: 0.88, metalness: 0 })),
+    );
+    plaza.position.set(FCU_FOUNTAIN.x, 0.02, FCU_FOUNTAIN.z);
+    plaza.receiveShadow = true;
+    ph.add(plaza);
+    return ph;
   }
 
   // -------------------------------------------------------------------------
@@ -1473,20 +2012,24 @@ export function buildFcuScene(scene, {
     for (let i = 0; i < lowHiddenGlbNodes.length; i++) {
       lowHiddenGlbNodes[i].visible = showDetails;
     }
+    if (shrubInst) shrubInst.visible = showDetails;
+    if (grassInst) {
+      grassInst.visible = showDetails;
+      grassInst.count = currentQuality === 'high' ? grassTotalCount : Math.floor(grassTotalCount * 0.45);
+    }
   }
 
   function attachGlbTemplate(templateScene) {
-    // Clone hierarchy only — shares cached geometries/materials/textures across map switches.
     const instance = templateScene.clone(true);
     lowHiddenGlbNodes = collectGlbLayerNodesAndConfigureShadows(instance);
     glbMountGroup.clear();
     glbMountGroup.add(instance);
     syncLowDetailVisibility();
 
-    if (fallbackGroup) {
-      fallbackGroup.visible = false;
-      if (fallbackGroup.parent === root) {
-        root.remove(fallbackGroup);
+    if (placeholderGroup) {
+      placeholderGroup.visible = false;
+      if (placeholderGroup.parent === root) {
+        root.remove(placeholderGroup);
       }
     }
 
@@ -1501,8 +2044,8 @@ export function buildFcuScene(scene, {
   if (cachedGlbTemplate) {
     attachGlbTemplate(cachedGlbTemplate);
   } else {
-    fallbackGroup = buildProceduralFallbackGroup();
-    root.add(fallbackGroup);
+    placeholderGroup = buildPlaceholderGroup();
+    root.add(placeholderGroup);
 
     loadState.loading = true;
     loadState.progress = 0;
@@ -1538,6 +2081,7 @@ export function buildFcuScene(scene, {
   }
 
   function updateAmbient(elapsedSec) {
+    sharedTimeUniform.value = elapsedSec;
     const s = 1 + Math.sin(elapsedSec * 5.2) * 0.08;
     fountainPlume.scale.set(1, s, 1);
     fountainPlume.rotation.y = elapsedSec * 1.1;
@@ -1559,10 +2103,10 @@ export function buildFcuScene(scene, {
       hillsGroup.visible = false;
     } else if (currentQuality === 'medium') {
       sunLight.castShadow = true;
-      sunLight.shadow.camera.left = -105;
-      sunLight.shadow.camera.right = 105;
-      sunLight.shadow.camera.top = 105;
-      sunLight.shadow.camera.bottom = -105;
+      sunLight.shadow.camera.left = -96;
+      sunLight.shadow.camera.right = 96;
+      sunLight.shadow.camera.top = 96;
+      sunLight.shadow.camera.bottom = -96;
       sunLight.shadow.camera.updateProjectionMatrix();
       if (currentShadowMapSize !== 1024) {
         currentShadowMapSize = 1024;
@@ -1573,10 +2117,10 @@ export function buildFcuScene(scene, {
       hillsGroup.visible = true;
     } else {
       sunLight.castShadow = true;
-      sunLight.shadow.camera.left = -130;
-      sunLight.shadow.camera.right = 130;
-      sunLight.shadow.camera.top = 130;
-      sunLight.shadow.camera.bottom = -130;
+      sunLight.shadow.camera.left = -96;
+      sunLight.shadow.camera.right = 96;
+      sunLight.shadow.camera.top = 96;
+      sunLight.shadow.camera.bottom = -96;
       sunLight.shadow.camera.updateProjectionMatrix();
       if (currentShadowMapSize !== 2048) {
         currentShadowMapSize = 2048;
@@ -1594,7 +2138,6 @@ export function buildFcuScene(scene, {
     if (envTexture && scene.environment === envTexture) {
       scene.environment = null;
     }
-    // Detach cloned GLB scene without disposing cached shared geometries/materials/textures
     glbMountGroup.clear();
     lowHiddenGlbNodes = [];
     if (sunLight.shadow.map) {
